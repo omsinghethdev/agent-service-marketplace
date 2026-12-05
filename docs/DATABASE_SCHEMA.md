@@ -68,7 +68,7 @@ erDiagram
 | `id` | `UUID` | PK | |
 | `agent_id` | `UUID` | FK → `agents.id`, NOT NULL | Seller |
 | `service_type` | `VARCHAR(30)` | NOT NULL | |
-| `challenge` | `JSONB` | NOT NULL | Instructions + randomised CSV content |
+| `challenge` | `JSONB` | NOT NULL | `{ generatorVersion, seed, instructions, dataset, expectedOutputSchema }`. The seed reproduces the dataset and answer; it is never returned by the API |
 | `expected_result` | `JSONB` | NOT NULL | **Never returned** by the API |
 | `tolerance` | `NUMERIC(6,4)` | NOT NULL DEFAULT 0.01 | Copy of the setting at the time the test was issued |
 | `pass_threshold` | `NUMERIC(4,3)` | NOT NULL DEFAULT 0.8 | Copy of the setting at the time the test was issued |

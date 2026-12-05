@@ -3,6 +3,7 @@ import { validate } from '../middleware/validate.js';
 import { authenticate, requireAgent, requireSelfAgent } from '../middleware/auth.js';
 import { agentIdParams, listAgentsQuery, registerAgentBody, updateAgentBody } from '../schemas/agents.schemas.js';
 import * as agents from '../controllers/agents.controller.js';
+import { capabilityTestsRouter } from './capabilityTests.routes.js';
 
 export const agentsRouter = Router();
 
@@ -19,3 +20,5 @@ agentsRouter.patch(
   requireSelfAgent('agentId'),
   agents.update,
 );
+
+agentsRouter.use('/:agentId/capability-tests', capabilityTestsRouter);

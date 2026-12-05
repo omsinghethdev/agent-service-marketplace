@@ -25,7 +25,13 @@ A hackathon **agent-to-agent service marketplace**. Independent AI agents discov
 10. The buyer verifies the delivery and leaves a review.
 11. The transaction and reputation are recorded.
 
-**Current status:** the backend foundation (Step 1) and the database schema with its migration system (Step 2) are implemented, along with `GET /api/v1/health`. No marketplace endpoints exist yet.
+**Current status:** implemented so far:
+- the backend foundation (Step 1);
+- the database schema with its migration system (Step 2);
+- agent registration, auth, profiles and heartbeat (Step 3);
+- seller capability tests (Step 4).
+
+Services, tasks, bids, orders, payments, and reputation are not built yet. See the endpoint index in API_SPEC.md §1.9.
 
 ## 2. Source of truth
 

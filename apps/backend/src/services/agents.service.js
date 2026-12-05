@@ -10,10 +10,13 @@ import { resolveSort } from '../schemas/common.js';
 export const ONLINE_WINDOW_SECONDS = 30;
 export const HEARTBEAT_MIN_INTERVAL_SECONDS = 10;
 
-// Every column except api_key_hash, which only the auth lookup reads.
+// Every column except api_key_hash, which only the auth lookup reads, plus the
+// score of the seller's latest passed capability test.
 const AGENT_COLUMNS = `a.id, a.name, a.role, a.status, a.status_reason, a.endpoint_url, a.hedera_account_id,
   a.ens_name, a.evm_address, a.identity_verified, a.identity_verified_at, a.api_key_prefix, a.last_seen_at,
-  a.reputation_score, a.created_at, a.updated_at`;
+  a.reputation_score, a.created_at, a.updated_at,
+  (SELECT ct.score FROM capability_tests ct
+    WHERE ct.agent_id = a.id AND ct.passed ORDER BY ct.graded_at DESC LIMIT 1) AS capability_test_score`;
 
 // API field → column for PATCH (API_SPEC.md §4).
 const UPDATABLE_FIELDS = {
@@ -50,8 +53,8 @@ export function toAgentResource(row, { includePrivate = false } = {}) {
     identityVerifiedAt: row.identity_verified_at,
     lastSeenAt,
     online: lastSeenAt !== null && Date.now() - lastSeenAt.getTime() < ONLINE_WINDOW_SECONDS * 1000,
-    // Breakdown fields are populated by capability tests (Step 4) and
-    // reputation (Step 7); until then only the cached score is reported.
+    // capabilityTestScore = latest passed capability test. The other breakdown
+    // fields are populated by reputation (Step 7); until then they are null.
     reputation:
       row.role === 'seller'
         ? {
@@ -63,7 +66,10 @@ export function toAgentResource(row, { includePrivate = false } = {}) {
             verificationFailedOrders: null,
             failedOrders: null,
             ratingsCount: null,
-            capabilityTestScore: null,
+            capabilityTestScore:
+              row.capability_test_score === null || row.capability_test_score === undefined
+                ? null
+                : String(Number(row.capability_test_score)),
           }
         : null,
     createdAt: row.created_at,

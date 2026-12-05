@@ -51,6 +51,14 @@ const envSchema = z.object({
       return origins.length > 0 && origins.every(isExactOrigin);
     }, CORS_ORIGIN_MESSAGE)
     .transform(parseOrigins),
+  // Capability tests (PRD.md FR-10, FR-11). The threshold is stored in NUMERIC(4,3), so at most 3 decimals.
+  CAPABILITY_TEST_PASS_THRESHOLD: z.coerce
+    .number()
+    .gt(0)
+    .max(1)
+    .refine((value) => Math.abs(value * 1000 - Math.round(value * 1000)) < 1e-9, 'must have at most 3 decimal places')
+    .default(0.8),
+  CAPABILITY_TEST_MAX_PER_HOUR: z.coerce.number().int().min(1).max(100).default(3),
 });
 
 export class EnvValidationError extends Error {

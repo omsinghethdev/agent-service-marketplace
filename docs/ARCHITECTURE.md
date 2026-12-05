@@ -109,6 +109,10 @@ Internal layering follows the existing folders: `routes/` → `controllers/` →
 | `src/utils/apiKeys.js`, `dbErrors.js` (Step 3) | API key generation, SHA-256 hashing, constant-time compare; `isUniqueViolation(err, constraint)` |
 | `src/schemas/` (Step 3) | Zod request schemas per resource; `common.js` holds the shared enums and pagination/sort helpers (sort fields are a whitelist mapped to SQL columns) |
 | `src/services/agents.service.js` (Step 3) | Registration, lookup, listing, self-update (with row lock), heartbeat, and `toAgentResource()` (explicit field mapping; never outputs `api_key_hash`) |
+| `src/services/capabilityTestGenerator.js` (Step 4) | Pure, seeded generator (mulberry32 PRNG). The same seed always produces the same 50-row CSV and expected answer. Statistics are computed exactly in integer tenths |
+| `src/services/capabilityTestGrader.js` (Step 4) | Pure, deterministic grading: exact counts, ±tolerance for decimals, missing regions wrong, extras ignored; score and pass decision in integer thousandths. **No LLM** |
+| `src/services/capabilityTests.service.js` (Step 4) | Issuing (agent row lock, one open test, hourly limit) and grading (test row lock, single submission, seller activation in the same transaction). `expected_result` and the seed never leave this module |
+| `src/routes/capabilityTests.routes.js` (Step 4) | Mounted under `/agents/:agentId/capability-tests` (self-only seller routes) |
 | `migrations/` | Numbered plain-SQL migrations (`001_initial_schema.sql` = DATABASE_SCHEMA.md §3/§6) |
 | `scripts/migrate.js`, `scripts/reset.js`, `scripts/lib/` | CLI for `db:migrate`, `db:status`, `db:reset`. `lib/migrator.js` is the runner (checksums, advisory lock, one transaction per file); `lib/target.js` switches to the test database with `--test` (DATABASE_SCHEMA.md §7) |
 | `test/` | `node:test` + `fetch` suites, run one file at a time (`--test-concurrency=1`) because some reset the test schema. `test/helpers/testEnv.js` must be imported first: it points `DATABASE_URL` at `TEST_DATABASE_URL` and refuses databases whose name doesn't end in `_test`. `test/helpers/db.js` provides `resetTestDatabase()` and `inRollback()` |
@@ -378,8 +382,8 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 | `ORDER_PAYMENT_WINDOW_SECONDS` | P0 | `600` |
 | `ORDER_VERIFICATION_WINDOW_SECONDS` | P0 | `600` |
 | `TIME_SWEEP_INTERVAL_SECONDS` | P0 | `10` |
-| `CAPABILITY_TEST_PASS_THRESHOLD` | P0 | `0.8` |
-| `CAPABILITY_TEST_MAX_PER_HOUR` | P0 | `3` |
+| `CAPABILITY_TEST_PASS_THRESHOLD` | Implemented | `0.8` (0 < x ≤ 1, at most 3 decimals; copied into each test when issued) |
+| `CAPABILITY_TEST_MAX_PER_HOUR` | Implemented | `3` (integer, 1–100) |
 | `HEDERA_NETWORK` / `HEDERA_MIRROR_NODE_URL` | P1 | `testnet` / public testnet Mirror Node URL |
 | `PAYMENT_CONFIRMATION_TIMEOUT_SECONDS` | P1 | `300` |
 | `SEPOLIA_RPC_URL` | P2 | RPC endpoint |

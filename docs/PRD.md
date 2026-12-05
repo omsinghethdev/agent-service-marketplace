@@ -20,6 +20,7 @@
 | Backend foundation (config, errors, validation, database helpers) | **Implemented** |
 | Database schema (8 tables) + migration system | **Implemented** (DATABASE_SCHEMA.md) |
 | Agent registration, API-key auth, profiles, heartbeat, admin token (FR-1–FR-6) | **Implemented** |
+| Seller capability tests: generation, grading, activation (FR-9–FR-12) | **Implemented** |
 | Other marketplace APIs, agent processes | Planned, P0 |
 | `MockPaymentProvider` (simulated settlement recorded by the backend) | Planned, P0 |
 | `RealX402PaymentProvider` (x402 + Hedera Testnet) | Planned, P1. **Not validated; not integrated.** Depends on the spike in §12 |

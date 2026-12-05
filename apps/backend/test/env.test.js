@@ -57,6 +57,23 @@ test('ADMIN_TOKEN is optional but must be at least 32 characters when set', () =
   );
 });
 
+test('capability test settings default to 0.8 and 3, and are validated', () => {
+  const defaults = loadEnv({ DATABASE_URL: VALID_DB });
+  assert.equal(defaults.CAPABILITY_TEST_PASS_THRESHOLD, 0.8);
+  assert.equal(defaults.CAPABILITY_TEST_MAX_PER_HOUR, 3);
+
+  const custom = loadEnv({ DATABASE_URL: VALID_DB, CAPABILITY_TEST_PASS_THRESHOLD: '0.75', CAPABILITY_TEST_MAX_PER_HOUR: '5' });
+  assert.equal(custom.CAPABILITY_TEST_PASS_THRESHOLD, 0.75);
+  assert.equal(custom.CAPABILITY_TEST_MAX_PER_HOUR, 5);
+
+  for (const value of ['0', '1.5', '0.1234', 'abc']) {
+    assert.throws(() => loadEnv({ DATABASE_URL: VALID_DB, CAPABILITY_TEST_PASS_THRESHOLD: value }), /CAPABILITY_TEST_PASS_THRESHOLD/, value);
+  }
+  for (const value of ['0', '2.5', '-1']) {
+    assert.throws(() => loadEnv({ DATABASE_URL: VALID_DB, CAPABILITY_TEST_MAX_PER_HOUR: value }), /CAPABILITY_TEST_MAX_PER_HOUR/, value);
+  }
+});
+
 test('PORT is coerced to an integer', () => {
   assert.equal(loadEnv({ DATABASE_URL: VALID_DB, PORT: '4000' }).PORT, 4000);
   assert.throws(() => loadEnv({ DATABASE_URL: VALID_DB, PORT: 'abc' }), /PORT/);
