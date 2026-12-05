@@ -1,0 +1,63 @@
+import './helpers/testEnv.js';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { loadEnv, EnvValidationError } from '../src/config/env.js';
+
+const VALID_DB = 'postgresql://user:s3cretPassw0rd@localhost:5432/example';
+
+test('defaults apply when optional variables are missing or empty', () => {
+  const env = loadEnv({ DATABASE_URL: VALID_DB, PORT: '', CORS_ORIGIN: '  ' });
+
+  assert.equal(env.NODE_ENV, 'development');
+  assert.equal(env.PORT, 3000);
+  assert.deepEqual(env.CORS_ORIGIN, ['http://localhost:3000']);
+  assert.equal(env.TEST_DATABASE_URL, undefined);
+  assert.ok(Object.isFrozen(env));
+});
+
+test('CORS_ORIGIN is parsed into a list of exact origins', () => {
+  const env = loadEnv({ DATABASE_URL: VALID_DB, CORS_ORIGIN: 'http://localhost:3000, https://dash.example.com' });
+  assert.deepEqual(env.CORS_ORIGIN, ['http://localhost:3000', 'https://dash.example.com']);
+});
+
+test('CORS_ORIGIN rejects wildcards, paths and non-http origins', () => {
+  for (const value of ['*', 'http://localhost:3000/', 'http://localhost:3000/app', 'ftp://example.com', 'localhost']) {
+    assert.throws(() => loadEnv({ DATABASE_URL: VALID_DB, CORS_ORIGIN: value }), /CORS_ORIGIN/, value);
+  }
+});
+
+test('a missing DATABASE_URL fails with a readable message', () => {
+  assert.throws(
+    () => loadEnv({}),
+    (err) => err instanceof EnvValidationError && /DATABASE_URL: is required/.test(err.message),
+  );
+});
+
+test('invalid values are reported without echoing secrets', () => {
+  const secret = 'mysql://admin:TopSecret123@db.internal:3306/prod';
+  assert.throws(
+    () => loadEnv({ DATABASE_URL: secret, PORT: '99999', NODE_ENV: 'staging' }),
+    (err) => {
+      assert.ok(err instanceof EnvValidationError);
+      assert.match(err.message, /DATABASE_URL: must be a postgres/);
+      assert.match(err.message, /PORT:/);
+      assert.match(err.message, /NODE_ENV:/);
+      assert.doesNotMatch(err.message, /TopSecret123|admin|db\.internal/);
+      return true;
+    },
+  );
+});
+
+test('ADMIN_TOKEN is optional but must be at least 32 characters when set', () => {
+  assert.equal(loadEnv({ DATABASE_URL: VALID_DB }).ADMIN_TOKEN, undefined);
+  assert.equal(loadEnv({ DATABASE_URL: VALID_DB, ADMIN_TOKEN: 'a'.repeat(32) }).ADMIN_TOKEN, 'a'.repeat(32));
+  assert.throws(
+    () => loadEnv({ DATABASE_URL: VALID_DB, ADMIN_TOKEN: 'short-secret' }),
+    (err) => /ADMIN_TOKEN: must be at least 32 characters/.test(err.message) && !err.message.includes('short-secret'),
+  );
+});
+
+test('PORT is coerced to an integer', () => {
+  assert.equal(loadEnv({ DATABASE_URL: VALID_DB, PORT: '4000' }).PORT, 4000);
+  assert.throws(() => loadEnv({ DATABASE_URL: VALID_DB, PORT: 'abc' }), /PORT/);
+});

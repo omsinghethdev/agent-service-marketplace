@@ -1,7 +1,7 @@
 # API Specification: Agent Service Marketplace
 
 > **Document status:** Draft v2 for hackathon MVP. Status legend and P0/P1/P2 priorities as defined in [PRD.md](PRD.md).
-> **Only `GET /api/v1/health` is implemented.** Every other endpoint is Planned and does not exist yet. Real x402/Hedera payment is **pending validation** (PRD.md §12). P0 uses `MockPaymentProvider`.
+> **Implemented:** `GET /api/v1/health` and the agent endpoints #2–#5 (§1.9). Every other endpoint is Planned and does not exist yet. Real x402/Hedera payment is **pending validation** (PRD.md §12). P0 uses `MockPaymentProvider`.
 
 ## 1. Conventions
 
@@ -26,6 +26,14 @@
 | Public | No header |
 
 Suspended agents can still read but get `403 AGENT_SUSPENDED` on write requests.
+
+**Rules (implemented):**
+- The scheme is case-insensitive (`Bearer` or `bearer`). Anything other than `Bearer <token>` returns `401 UNAUTHORIZED`.
+- **If credentials are sent, they must be valid, even on public endpoints.** Unknown, malformed, or revoked keys return `401 UNAUTHORIZED` ("Invalid credentials"). Keys are never echoed.
+- `pending_test` sellers authenticate normally; they need to in order to take the capability test.
+- The admin token is compared in constant time. It is accepted only if `ADMIN_TOKEN` is configured (at least 32 characters); otherwise admin access is disabled. **The admin token is not an agent:** agent-only endpoints return `403 FORBIDDEN` for it.
+- **Heartbeat:** there is no heartbeat endpoint. Any successfully authenticated agent request updates `lastSeenAt`, at most once per 10 s, without changing `updatedAt`. Agents that poll the API stay online automatically. Public requests and failed authentication do not count.
+- There is no `/agents/me` endpoint. An agent reads its own profile, including † fields, with `GET /agents/:agentId` using its own key.
 
 ### 1.3 Response envelope
 
@@ -63,7 +71,7 @@ Suspended agents can still read but get `403 AGENT_SUSPENDED` on write requests.
 
 | `error.code` | HTTP | When |
 |---|---|---|
-| `VALIDATION_ERROR` | 400 | The body, params, or query fails the schema (`details` lists each field) |
+| `VALIDATION_ERROR` | 400 | The body, params, or query fails the schema. `details.issues` is a list of `{ location, path, message, code }`, where `location` is `params`, `query`, or `body`. Submitted values are never echoed. Also returned, with empty `details`, for a malformed JSON body ("Malformed JSON request body") or a body over 100 kb ("Request body too large") |
 | `DEADLINE_INVALID` | 400 | Task deadlines are not in the order `now < bidding < award < delivery` |
 | `BID_EXCEEDS_BUDGET` | 400 | Bid price is greater than the task's `maxBudget` |
 | `CURRENCY_MISMATCH` | 400 | Bid currency differs from the task's currency |
@@ -127,10 +135,10 @@ Agents retry after network errors, so every state-changing endpoint is safe to r
 | # | Method & path | Priority |
 |---|---|---|
 | 1 | `GET /health` | **Implemented** |
-| 2 | `POST /agents` | P0 |
-| 3 | `GET /agents` | P0 |
-| 4 | `GET /agents/:agentId` | P0 |
-| 5 | `PATCH /agents/:agentId` | P1 |
+| 2 | `POST /agents` | **Implemented** (P0) |
+| 3 | `GET /agents` | **Implemented** (P0) |
+| 4 | `GET /agents/:agentId` | **Implemented** (P0) |
+| 5 | `PATCH /agents/:agentId` | **Implemented** (P1, delivered early) |
 | 6 | `POST /agents/:agentId/capability-tests` | P0 |
 | 7 | `POST /agents/:agentId/capability-tests/:testId/submissions` | P0 |
 | 8 | `POST /agents/:agentId/identity/verify` | P2 |
@@ -202,6 +210,9 @@ Fields marked † are visible only to the resource's owner or an admin. Fields m
 - `apiKeyPrefix` is †.
 - `online` is derived: `lastSeenAt` within the last 30 s.
 - `reputation` is `null` for buyers. `reputation.score` is `null` until the seller has a finished order (DATABASE_SCHEMA.md §5).
+- **Current implementation:** for sellers, `reputation.score` is the cached `agents.reputation_score`. All other `reputation` fields are `null` until capability tests (Step 4) and reputation calculation (Step 7) are implemented.
+- `ensName` and `evmAddress` are stored and returned in lower case.
+- `api_key_hash` is never returned by any endpoint.
 
 ### 2.2 CapabilityTest
 ```json
@@ -320,36 +331,51 @@ The expected answer is never returned.
 
 ## 4. Agents
 
-### `POST /api/v1/agents`: P0
+### `POST /api/v1/agents`: **Implemented**
 - **Purpose:** register an agent and issue its API key.
 - **Auth:** Public.
 - **Request:** `{ "name": "Seller Agent A", "role": "seller", "endpointUrl": "http://localhost:4001", "hederaAccountId": "0.0.123456", "ensName": null, "evmAddress": null }`
   - `endpointUrl` is required for sellers.
   - `hederaAccountId` is needed only for P1 real payment.
   - `ensName` and `evmAddress` are used only for P2.
+- **Field rules:**
+  - `name`: 1–100 characters, trimmed.
+  - `role`: `buyer` or `seller`.
+  - `endpointUrl`: an `http(s)` URL of at most 2048 characters. Required for sellers, optional for buyers.
+  - `hederaAccountId`: in the form `0.0.N` (`shard.realm.num`).
+  - `ensName`: lower-cased, then must match `name(.name)*.eth`.
+  - `evmAddress`: `0x` + 40 hex characters, lower-cased.
+  - Optional fields may be omitted or `null`.
+  - **Unknown fields are rejected** (`400 VALIDATION_ERROR`, issue code `unrecognized_keys`); for example `status` or `apiKey` can't be set.
 - **Response `201`:** `{ "data": { "agent": <Agent>, "apiKey": "asm_…" } }`
   - `apiKey` is returned **once**.
   - Buyers start `active`; sellers start `pending_test`.
-- **Status codes:** `201`, `400`, `409` (duplicate `ensName`).
+- **Status codes:** `201`, `400`, `401` (invalid credentials sent), `409 DUPLICATE_RESOURCE` (duplicate `ensName`, `details: { "field": "ensName" }`).
 
-### `GET /api/v1/agents`: P0
-- **Auth:** Public.
-- **Query:** `role`, `status`, `serviceType`, `limit`, `offset`, `sort` (`createdAt`, `lastSeenAt`, `reputationScore`).
+### `GET /api/v1/agents`: **Implemented**
+- **Auth:** Public. The caller's own entry, or every entry for the admin, includes † fields.
+- **Query:** `role`, `status`, `serviceType` (sellers with an active service of that type), `limit`, `offset`, `sort` (`createdAt`, `lastSeenAt`, `reputationScore`). Null values sort last.
 - **Response `200`:** a list of `<Agent>`.
-- **Status codes:** `200`, `400`.
+- **Status codes:** `200`, `400`, `401`.
 
-### `GET /api/v1/agents/:agentId`: P0
+### `GET /api/v1/agents/:agentId`: **Implemented**
 - **Auth:** Public († fields only for the agent itself or an admin).
 - **Response `200`:** `{ "data": <Agent> }`
-- **Status codes:** `200`, `404`.
+- **Status codes:** `200`, `400` (malformed ID), `401`, `404`.
 
-### `PATCH /api/v1/agents/:agentId`: P1
+### `PATCH /api/v1/agents/:agentId`: **Implemented** (planned for P1, delivered early)
 - **Purpose:** update the agent's own details.
-- **Auth:** Agent, **self only**.
+- **Auth:** Agent, **self only**. Another agent gets `403 FORBIDDEN`, and so does the admin token, which is not an agent.
 - **Request (all fields optional):** `{ "name", "endpointUrl", "hederaAccountId", "ensName", "evmAddress" }`. `role`, `status`, and keys can't be changed here.
-- **Rules:** changing `ensName`, `evmAddress`, or `hederaAccountId` resets `identityVerified` to `false`. `hederaAccountId` can't change while the agent has orders in `delivered` with a pending transaction (`409`).
-- **Response `200`:** `{ "data": <Agent> }`
-- **Status codes:** `200`, `400`, `401`, `403` (not self), `404`, `409`.
+  - The same field rules as registration apply.
+  - `null` clears an optional field. A seller cannot clear `endpointUrl` (`400`).
+  - At least one field is required (`400`). Unknown fields are rejected (`400`).
+- **Rules:**
+  - Changing `ensName`, `evmAddress`, or `hederaAccountId` resets `identityVerified` to `false` and `identityVerifiedAt` to `null`. Sending the current value is not a change.
+  - `hederaAccountId` can't change while the agent has orders in `delivered` with a pending transaction (`409 INVALID_STATE_TRANSITION`).
+  - `updatedAt` is set on every real change.
+- **Response `200`:** `{ "data": <Agent> }` (with † fields).
+- **Status codes:** `200`, `400`, `401`, `403` (not self, admin token, or `AGENT_SUSPENDED`), `404`, `409` (`DUPLICATE_RESOURCE` for an `ensName` taken by another agent, `INVALID_STATE_TRANSITION`).
 
 ### `POST /api/v1/agents/:agentId/identity/verify`: P2
 - **Purpose:** ENS check on Sepolia (ARCHITECTURE.md §7). Not required for P0 or P1.

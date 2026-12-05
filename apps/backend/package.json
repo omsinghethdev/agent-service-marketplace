@@ -4,9 +4,14 @@
   "description": "Backend API for the Agent Service Marketplace",
   "main": "src/server.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.js\"",
     "dev": "nodemon src/server.js",
-    "start": "node src/server.js"
+    "start": "node src/server.js",
+    "db:migrate": "node scripts/migrate.js",
+    "db:status": "node scripts/migrate.js status",
+    "db:reset": "node scripts/reset.js",
+    "db:migrate:test": "node scripts/migrate.js --test",
+    "db:reset:test": "node scripts/reset.js --test --yes"
   },
   "keywords": [],
   "author": "",

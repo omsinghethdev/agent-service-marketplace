@@ -1,7 +1,7 @@
 # Architecture: Agent Service Marketplace
 
 > **Document status:** Draft v2 for hackathon MVP. Status legend and P0/P1/P2 priorities as defined in [PRD.md](PRD.md).
-> Only the Express server skeleton and `GET /api/v1/health` are **Implemented**. Everything else is Planned. **No payment, blockchain, identity, or LLM integration exists yet. x402 on Hedera Testnet has not been validated** (PRD.md §12).
+> **Implemented:** the backend foundation (§3.1), `GET /api/v1/health`, and the database schema with its migration system (DATABASE_SCHEMA.md §7). Everything else is Planned. **No payment, blockchain, identity, or LLM integration exists yet. x402 on Hedera Testnet has not been validated** (PRD.md §12).
 
 ## 1. High-level architecture
 
@@ -92,6 +92,26 @@ Both diagrams in this document (§2 and §4) show the same settlement options: *
 - **Not responsible for:** LLM reasoning, signing or submitting blockchain transactions, holding funds, or hosting deliverables.
 
 Internal layering follows the existing folders: `routes/` → `controllers/` → `services/` → database via `pg`. Shared concerns live in `middleware/` (auth, validation, errors, heartbeat), configuration in `config/`, and payment providers in `services/payments/`.
+
+**Foundation (implemented, Step 1):**
+
+| File | Responsibility |
+|---|---|
+| `src/app.js` | `createApp()`: builds the Express app (CORS allowlist, JSON body limit 100 kb, `/api/v1` router, 404 handler, error handler). Starts no server, so tests can mount it |
+| `src/server.js` | Starts the HTTP server, logs a startup database check (non-fatal), graceful shutdown on `SIGINT`/`SIGTERM` (stop accepting connections → wait for in-flight requests → close the pool; repeat signals ignored; forced exit after 10 s) |
+| `src/config/env.js` | Loads `.env` and validates it with zod. Fails fast with readable messages that never echo values |
+| `src/config/db.js` | Shared `pg` pool; `query()`; `withTransaction(fn)` (COMMIT on success, ROLLBACK and rethrow on failure, client always released and destroyed if ROLLBACK fails); `checkDatabaseConnection()`; `describeDatabaseTarget()` (host:port/db only, no credentials); idempotent `closePool()` |
+| `src/routes/index.js` | Registers every resource router under `/api/v1` |
+| `src/middleware/validate.js` | `validate({ params, query, body })` with zod schemas; parsed data goes to `req.validated` (Express 5 `req.query` is read-only) |
+| `src/middleware/errorHandler.js`, `notFound.js` | One JSON error format (API_SPEC.md §1.3, §1.6); unexpected errors return a generic 500 and are logged on the server only |
+| `src/utils/AppError.js`, `response.js` | `AppError(code, message, details)` with the code → status map from API_SPEC.md §1.6; `sendData`, `sendList`, `sendError` |
+| `src/middleware/auth.js` (Step 3) | `authenticate` (optional credentials: admin token or agent API key; records the heartbeat; blocks writes by suspended agents), `requireAgent`, `requireSelfAgent(param)`, `isSelfOrAdmin()` |
+| `src/utils/apiKeys.js`, `dbErrors.js` (Step 3) | API key generation, SHA-256 hashing, constant-time compare; `isUniqueViolation(err, constraint)` |
+| `src/schemas/` (Step 3) | Zod request schemas per resource; `common.js` holds the shared enums and pagination/sort helpers (sort fields are a whitelist mapped to SQL columns) |
+| `src/services/agents.service.js` (Step 3) | Registration, lookup, listing, self-update (with row lock), heartbeat, and `toAgentResource()` (explicit field mapping; never outputs `api_key_hash`) |
+| `migrations/` | Numbered plain-SQL migrations (`001_initial_schema.sql` = DATABASE_SCHEMA.md §3/§6) |
+| `scripts/migrate.js`, `scripts/reset.js`, `scripts/lib/` | CLI for `db:migrate`, `db:status`, `db:reset`. `lib/migrator.js` is the runner (checksums, advisory lock, one transaction per file); `lib/target.js` switches to the test database with `--test` (DATABASE_SCHEMA.md §7) |
+| `test/` | `node:test` + `fetch` suites, run one file at a time (`--test-concurrency=1`) because some reset the test schema. `test/helpers/testEnv.js` must be imported first: it points `DATABASE_URL` at `TEST_DATABASE_URL` and refuses databases whose name doesn't end in `_test`. `test/helpers/db.js` provides `resetTestDatabase()` and `inRollback()` |
 
 ### 3.2 Buyer Agent (`agents/buyer-agent`)
 - On startup, loads its agent ID and API key from its state file, or registers (and registers again after a `401`).
@@ -315,10 +335,11 @@ Path B is **not** x402 settlement. If it is used, it must be described as "an x4
 |---|---|
 | API key generation | `asm_` + 32 bytes from `crypto.randomBytes`, base64url-encoded. Returned once at registration. |
 | API key storage | Only `SHA-256(key)` as hex (`api_key_hash`, unique) and an 8-character display prefix. Plaintext is never stored or logged. A salted hash isn't needed because the key is high-entropy, and a deterministic hash allows lookup by hash. |
-| Agent auth | `Authorization: Bearer <apiKey>`. The backend hashes it and looks up the agent. Suspended agents get `403 AGENT_SUSPENDED` on write requests. |
-| Admin auth | `Authorization: Bearer <ADMIN_TOKEN>` from the backend environment. Used for dashboard reads of restricted data, and for admin actions (P2). |
+| Agent auth (implemented) | `Authorization: Bearer <apiKey>`. The backend checks the format (`asm_` + 43 characters), hashes the key, looks up the agent by hash, and confirms the match with a constant-time comparison. Suspended agents get `403 AGENT_SUSPENDED` on write requests. Credentials that are sent but invalid return `401` even on public endpoints. Revoking a key means replacing its hash (rotation is P2). |
+| Admin auth (implemented) | `Authorization: Bearer <ADMIN_TOKEN>` from the backend environment (at least 32 characters, compared in constant time). Admin access is **disabled** when the variable is unset. The admin is not an agent and gets `403 FORBIDDEN` on agent-only endpoints. Used for dashboard reads of restricted data, and for admin actions (P2). |
+| Heartbeat (implemented) | A side effect of successful agent authentication: `last_seen_at = now()` at most once per 10 s, without changing `updated_at`. There is no dedicated endpoint. |
 | Ownership | Agents may only act on their own resources (see the auth rules in API_SPEC.md). |
-| CORS | `cors` with origins from `CORS_ORIGIN` (comma-separated). Not needed if the dashboard is served by the backend. Agents are server-side and unaffected. |
+| CORS | `cors` with origins from `CORS_ORIGIN` (comma-separated exact origins; `*` and paths are rejected at startup). Browsers from other origins get no CORS headers. Not needed if the dashboard is served by the backend. Requests without an `Origin` header (agents, curl) are unaffected. |
 | Payment safety | §5.3 (idempotency, payer binding), §6.3 (independent confirmation). |
 | Secrets | API keys, the admin token, Hedera keys, and LLM keys are kept in git-ignored `.env` files and agent state files. |
 | Known limitation | Anyone can register, so one party can create fake agents and trade with itself to boost reputation. Mitigation is Future (PRD.md §14). |
@@ -339,17 +360,18 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 
 ## 10. Configuration (agent environment contract)
 
-`apps/backend/.env.example` currently contains `PORT`, `DATABASE_URL`, and `TEST_DATABASE_URL`. The other variables are planned and will be added when they are implemented.
+`apps/backend/.env.example` currently contains `NODE_ENV`, `PORT`, `DATABASE_URL`, `TEST_DATABASE_URL`, and `CORS_ORIGIN`. These are validated at startup by `src/config/env.js`. The other variables are planned and will be added when they are implemented.
 
 ### 10.1 Backend
 
 | Variable | Priority | Default / example |
 |---|---|---|
+| `NODE_ENV` | Implemented | `development` (or `test`, `production`). Test runs set `test`, which silences unexpected-error logging |
 | `PORT` | Implemented | `3000` |
 | `DATABASE_URL` | P0 (configured locally) | `postgresql://USER@localhost:5432/agent_marketplace` |
 | `TEST_DATABASE_URL` | P0 (configured locally) | `postgresql://USER@localhost:5432/agent_marketplace_test`. Used only by `node:test` suites; never point it at the development database |
-| `ADMIN_TOKEN` | P1 | random string |
-| `CORS_ORIGIN` | P1 | `http://localhost:3000` |
+| `ADMIN_TOKEN` | Implemented (optional) | At least 32 random characters; admin access is disabled when unset |
+| `CORS_ORIGIN` | Implemented | `http://localhost:3000` (default). Comma-separated exact origins; `*` is rejected |
 | `PAYMENT_PROVIDER` | P0 | `mock` (or `x402`, P1) |
 | `TASK_AWARD_WINDOW_SECONDS` | P0 | `300` |
 | `ORDER_DELIVERY_GRACE_SECONDS` | P0 | `120` |

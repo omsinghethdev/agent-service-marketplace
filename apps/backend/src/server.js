@@ -1,17 +1,59 @@
-import 'dotenv/config';
-import express from 'express';
-import cors from 'cors';
+import http from 'node:http';
+import { env } from './config/env.js';
+import { createApp } from './app.js';
+import { checkDatabaseConnection, closePool, describeDatabaseTarget } from './config/db.js';
 
-const app = express();
-const PORT = process.env.PORT || 3000;
+const SHUTDOWN_TIMEOUT_MS = 10_000;
 
-app.use(cors());
-app.use(express.json());
+const server = http.createServer(createApp());
 
-app.get('/api/v1/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'agent-marketplace-backend', timestamp: new Date().toISOString() });
+server.on('error', (err) => {
+  console.error(`Failed to start HTTP server: ${err.code ?? ''} ${err.message}`.trim());
+  process.exit(1);
 });
 
-app.listen(PORT, () => {
-  console.log(`Backend listening on http://localhost:${PORT}`);
+server.listen(env.PORT, () => {
+  console.log(`Backend listening on http://localhost:${env.PORT} (${env.NODE_ENV})`);
+
+  // Startup database check: logged only, so the health endpoint still works
+  // while the database is unavailable.
+  checkDatabaseConnection()
+    .then(({ database }) => console.log(`Database reachable: ${database} (${describeDatabaseTarget()})`))
+    .catch((err) =>
+      console.warn(`Database check failed for ${describeDatabaseTarget()}: ${err.code ?? ''} ${err.message}`),
+    );
 });
+
+let shuttingDown = false;
+
+async function shutdown(signal) {
+  if (shuttingDown) {
+    console.log(`${signal} received again; shutdown already in progress`);
+    return;
+  }
+  shuttingDown = true;
+  console.log(`${signal} received, shutting down gracefully`);
+
+  const forceExit = setTimeout(() => {
+    console.error(`Shutdown did not finish within ${SHUTDOWN_TIMEOUT_MS} ms; forcing exit`);
+    process.exit(1);
+  }, SHUTDOWN_TIMEOUT_MS);
+  forceExit.unref();
+
+  try {
+    // Stop accepting new connections and wait for in-flight requests.
+    await new Promise((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+      server.closeIdleConnections();
+    });
+    await closePool();
+    console.log('Shutdown complete');
+    process.exit(0);
+  } catch (err) {
+    console.error(`Error during shutdown: ${err.message}`);
+    process.exit(1);
+  }
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

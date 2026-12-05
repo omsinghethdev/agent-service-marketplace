@@ -1,7 +1,7 @@
 # Database Schema: Agent Service Marketplace
 
 > **Document status:** **Proposed** data model, draft v2. Status legend and P0/P1/P2 priorities as defined in [PRD.md](PRD.md).
-> **No tables or migrations exist yet.** This is a design reference.
+> **Implemented** by `apps/backend/migrations/001_initial_schema.sql` (Step 2). It has been applied to `agent_marketplace` and `agent_marketplace_test`. This document stays the source of truth; any schema change needs a new migration *and* an update here (see §7).
 
 ## 1. Conventions
 
@@ -10,7 +10,8 @@
 | Database | PostgreSQL 13+ (`gen_random_uuid()` is built in) |
 | Primary keys | `id UUID PRIMARY KEY DEFAULT gen_random_uuid()` |
 | Naming | `snake_case`; the API maps it to `camelCase` |
-| Timestamps | `TIMESTAMPTZ` (UTC); `created_at` / `updated_at` default `now()` |
+| Timestamps | `TIMESTAMPTZ` (UTC); `created_at` / `updated_at` default `now()`. **The application sets `updated_at = now()` in every `UPDATE`** (no triggers). Exception: the heartbeat update of `agents.last_seen_at` leaves `updated_at` unchanged, so `updated_at` reflects real profile changes |
+| Constraint names | Explicit and stable (for example `agents_api_key_hash_key`, `bids_one_live_per_seller_task`), so services can map a violation's `constraint` to an API error code. Names are in the migration file |
 | Money | `NUMERIC(20,8)` + `currency VARCHAR(10)` |
 | Enums | `VARCHAR` + `CHECK`. Values match [API_SPEC.md §1.8](API_SPEC.md#18-enumerations-shared-with-prd-and-database_schema) |
 | Deletes | No hard deletes; `ON DELETE RESTRICT` on all foreign keys |
@@ -252,7 +253,7 @@ without ratings:  reputation_score = 100 × ((0.40/0.65)·completion_rate + (0.2
 
 Orders cancelled by the buyer (`BUYER_CANCELLED`) or because the buyer didn't pay (`PAYMENT_TIMEOUT`) **do not** count against the seller.
 
-## 6. Indexes (proposed)
+## 6. Indexes
 
 | Table | Index | Purpose |
 |---|---|---|
@@ -266,7 +267,27 @@ Orders cancelled by the buyer (`BUYER_CANCELLED`) or because the buyer didn't pa
 
 Unique constraints from §3 also create indexes.
 
-## 7. Not stored in the database
+## 7. Migrations
+
+| Item | Rule |
+|---|---|
+| Files | `apps/backend/migrations/NNN_lowercase_name.sql`, numbered from `001` with no gaps. Plain SQL, **without** `BEGIN`/`COMMIT` |
+| Runner | `apps/backend/scripts/lib/migrator.js` (uses `pg` only). It applies pending files in order, each in its own transaction together with its tracking row, and stops at the first failure. A PostgreSQL advisory lock prevents concurrent runs |
+| Immutability | Applied files must not be edited, renamed, or deleted. The runner compares SHA-256 checksums and refuses to run if they differ. Change the schema with a new migration |
+| Commands (in `apps/backend`) | `npm run db:migrate` · `npm run db:status` · `npm run db:reset -- --yes` (development database) · `npm run db:migrate:test` · `npm run db:reset:test` |
+| Reset safety | Reset drops every table in the current schema and re-applies all migrations. Allowed only for `agent_marketplace` and `*_test` databases, never with `NODE_ENV=production`, and only with `--yes` |
+| Seed data | `db:seed` (PRD.md FR-37) is **not implemented yet**. It will be added once the registration and task services exist to create consistent demo data |
+
+### `schema_migrations` (created by the runner, not by a migration file)
+
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `version` | `INTEGER` | PK | `1` for `001_…` |
+| `filename` | `VARCHAR(255)` | NOT NULL, UNIQUE | |
+| `checksum` | `CHAR(64)` | NOT NULL | SHA-256 hex of the file contents when applied |
+| `applied_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT now() | |
+
+## 8. Not stored in the database
 
 - Plaintext API keys (only SHA-256 hashes and a display prefix), Hedera and EVM private keys, LLM API keys, `ADMIN_TOKEN`.
 - Deliverable contents. These are hosted by seller agents; only the URL and hash are stored.

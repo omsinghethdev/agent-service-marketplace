@@ -25,7 +25,7 @@ A hackathon **agent-to-agent service marketplace**. Independent AI agents discov
 10. The buyer verifies the delivery and leaves a review.
 11. The transaction and reputation are recorded.
 
-**Current status:** only the Express skeleton and `GET /api/v1/health` are implemented. Everything else is planned.
+**Current status:** the backend foundation (Step 1) and the database schema with its migration system (Step 2) are implemented, along with `GET /api/v1/health`. No marketplace endpoints exist yet.
 
 ## 2. Source of truth
 
@@ -99,8 +99,13 @@ curl http://localhost:3000/api/v1/health
 **Local databases:** `agent_marketplace` (`DATABASE_URL`) and `agent_marketplace_test` (`TEST_DATABASE_URL`), on local PostgreSQL 15. Tests must only ever use the test database. Never drop, reset, or modify any other database on the machine.
 
 **Decided tooling:**
-- **Migrations:** plain SQL files with a custom Node.js runner (no migration library), built in Step 2.
-- **Tests:** Node's built-in `node:test` with native `fetch` (no test library). `npm test` is still the npm placeholder until tests are added.
+- **Migrations:** plain SQL in `apps/backend/migrations/NNN_name.sql`, applied by `scripts/lib/migrator.js` (no migration library). Commands: `npm run db:migrate`, `db:status`, `db:reset -- --yes`, `db:migrate:test`, `db:reset:test`.
+  - **Never edit, rename, or delete an applied migration.** The runner checks checksums. Change the schema with a new numbered file, and update DATABASE_SCHEMA.md in the same task.
+  - Don't put `BEGIN`/`COMMIT` in migration files; the runner wraps each file in a transaction.
+  - Use the explicit constraint names from the migration when mapping database errors to API error codes.
+  - Every `UPDATE` must set `updated_at = now()` (there are no triggers). The one exception is the heartbeat write to `agents.last_seen_at`.
+  - `db:seed` doesn't exist yet.
+- **Tests:** Node's built-in `node:test` with native `fetch` (no test library). `npm test` runs `apps/backend/test/**/*.test.js`. Every test file must `import './helpers/testEnv.js'` **first**; it switches `DATABASE_URL` to the test database. Test new code through `createApp()` + `test/helpers/server.js`. Database tests call `resetTestDatabase()` (from `test/helpers/db.js`) to start from a freshly migrated schema, or use `inRollback()` for fixture rows. Tests must not leave anything behind. Test files run one at a time.
 
 Verify changes by running the server and calling the endpoints.
 
@@ -116,7 +121,20 @@ Verify changes by running the server and calling the endpoints.
   - Payment providers live in `services/payments/`.
   - No SQL in controllers or routes. No business rules in routes.
 - **Style:** match `server.js`: ESM `import`, 2-space indent, single quotes, semicolons, `async`/`await`. Keep modules small and single-purpose.
-- **Validation:** every body, params, and query object goes through a `zod` schema. Failures return `400 VALIDATION_ERROR` with field details.
+- **Reuse the foundation helpers** (ARCHITECTURE.md §3.1):
+  - **Config:** `env` from `config/env.js`. Don't read `process.env` elsewhere; add new variables to its schema.
+  - **Database:** `query` / `withTransaction` from `config/db.js`.
+  - **Validation:** `validate()` from `middleware/validate.js`.
+  - **Errors:** throw `AppError(code, …)` from `utils/AppError.js`.
+  - **Responses:** `sendData` / `sendList` from `utils/response.js`.
+  - **Routes:** register new routers in `routes/index.js`.
+  - **Request schemas:** in `src/schemas/`. Shared enums and `listQuery()` / `resolveSort()` (sort whitelist) live in `schemas/common.js`.
+  - **Auth** (`middleware/auth.js`):
+    - `authenticate` sets `req.auth` and records the heartbeat. Apply it per router.
+    - Then `requireAgent`, and `requireSelfAgent(param)` after `validate`.
+    - Use `isSelfOrAdmin()` to decide whether to show † fields.
+  - **Unique violations:** map them with `isUniqueViolation(err, '<constraint>')` from `utils/dbErrors.js`.
+- **Validation:** every body, params, and query object goes through a `zod` schema with `validate()`. Read parsed input from `req.validated`; never assign to `req.query`. Failures return `400 VALIDATION_ERROR` with `details.issues`.
 - **Errors:**
   - Use one central error handler.
   - The format is `{ "error": { "code", "message", "details" } }`, using **only** the codes in API_SPEC.md §1.6.
@@ -140,8 +158,9 @@ Verify changes by running the server and calling the endpoints.
   - When you add a variable, add it to `.env.example` with a placeholder value.
   - Never hardcode API keys, private keys, tokens, or credentials. Never log them.
 - **Auth:**
-  - API keys are `asm_` + 32 random bytes, stored only as a SHA-256 hash, and looked up by that hash.
-  - The admin token comes from `ADMIN_TOKEN`.
+  - API keys are `asm_` + 32 random bytes, stored only as a SHA-256 hash, and looked up by that hash (`utils/apiKeys.js`).
+  - Only `findAgentByApiKeyHash` reads `api_key_hash`. Resource mappers list fields explicitly and must never output it.
+  - The admin token comes from `ADMIN_TOKEN` (at least 32 characters; disabled when unset). It is not an agent and can't use agent-only endpoints.
   - Agents may only act on their own resources.
 
 ## 7. Agent development rules

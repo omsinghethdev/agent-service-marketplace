@@ -30,8 +30,10 @@ createdb agent_marketplace_test   # test database (node:test)
 cd apps/backend
 npm install
 cp .env.example .env   # then replace USER in DATABASE_URL / TEST_DATABASE_URL
+npm run db:migrate     # apply database migrations (also: db:status, db:migrate:test)
 npm run dev            # nodemon, auto-reload
 # or: npm start
+npm test               # node:test suites (use agent_marketplace_test only)
 ```
 
 Check it is running:
