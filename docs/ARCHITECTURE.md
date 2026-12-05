@@ -120,6 +120,10 @@ Internal layering follows the existing folders: `routes/` → `controllers/` →
 | `src/services/bids.service.js` (Step 6) | Bids: submit under a task row lock (`SELECT … FOR UPDATE`), with the documented check order and safe retries; list with per-caller visibility and the `seller` comparison block. Awarding is `POST /orders` (Step 7) |
 | `src/services/timeSweep.js` (Step 6) | In-process sweep (`setInterval`, `TIME_SWEEP_INTERVAL_SECONDS`), started by `server.js` only (never in tests), never overlapping, stopped on shutdown. Covers task transitions; order transitions come with Step 7 |
 | `requireAuth`, `requireBuyer` in `middleware/auth.js` (Step 6) | Any valid credentials (agent or admin); buyer-only actions (sellers and the admin token → `403 FORBIDDEN`) |
+| `src/services/orders.service.js`, `routes/orders.routes.js` (Step 7) | Order lifecycle: accept a bid (task + bids locked, one transaction), start, delivery (hash committed), mock payment, verification + review. Each action locks the order row and re-checks deadlines with the database clock. `applyOrderTransitions()` runs `DELIVERY_TIMEOUT`, `PAYMENT_TIMEOUT` (never while a settlement is pending or confirmed) and auto-complete, for one order on access or for all (serialised by an advisory lock) in the sweep |
+| `src/services/payments/` (Step 7) | `getPaymentProvider(name)` and `mockPaymentProvider` (backend side: `recordSettlement`, `confirmPending`). Simulated: a `confirmed` transaction with provider and network `mock`; no value moves. `RealX402PaymentProvider` is not implemented (pending validation) |
+| `src/services/reputation.service.js` (Step 7) | DATABASE_SCHEMA.md §5 in SQL `NUMERIC`: `recalculateReputation()` caches `agents.reputation_score` in the same transaction as each final order transition; the Agent resource's breakdown is computed on read from the same query |
+| `src/services/transactions.service.js`, `routes/transactions.routes.js` (Steps 7–8) | Transaction and Review resource mappers (Step 7); read-only `GET /transactions` and `GET /transactions/:id` with payer/payee/admin visibility and the pending re-check hook through `getPaymentProvider().confirmPending()` (Step 8) |
 | `migrations/` | Numbered plain-SQL migrations (`001_initial_schema.sql` = DATABASE_SCHEMA.md §3/§6) |
 | `scripts/migrate.js`, `scripts/reset.js`, `scripts/lib/` | CLI for `db:migrate`, `db:status`, `db:reset`. `lib/migrator.js` is the runner (checksums, advisory lock, one transaction per file); `lib/target.js` switches to the test database with `--test` (DATABASE_SCHEMA.md §7) |
 | `test/` | `node:test` + `fetch` suites, run one file at a time (`--test-concurrency=1`) because some reset the test schema. `test/helpers/testEnv.js` must be imported first: it points `DATABASE_URL` at `TEST_DATABASE_URL` and refuses databases whose name doesn't end in `_test`. `test/helpers/db.js` provides `resetTestDatabase()` and `inRollback()` |
@@ -254,7 +258,7 @@ confirmPending(transaction)         // -> Transaction (re-check; used by reads a
 |---|---|---|
 | Requirement (402 body) | `{ provider: "mock", orderId, amount, currency, payTo: <sellerAgentId> }` | x402 payment requirements in the format of the x402 spec version we adopt, with `payTo` = the seller's `hederaAccountId` and the order ID in the resource/description |
 | Buyer `pay` | Calls `POST /orders/:id/payment { provider: "mock" }`. The proof is the returned `paymentReference` | Path A: a signed x402 payment payload. Path B: submits a Hedera transfer, and the proof is the transaction ID |
-| Seller `verifyProof` | Looks up the reference with `GET /transactions?orderId=…`. It must be `confirmed`, with the seller as payee and the agreed amount | Path A: facilitator verify + settle. Path B: Mirror Node lookup |
+| Seller `verifyProof` | Looks up the reference with `GET /transactions?orderId=…` (implemented in Step 8), or in the order's ◊ `transactions` from `GET /orders/:orderId`. It must be `confirmed`, with the seller as payee and the agreed amount | Path A: facilitator verify + settle. Path B: Mirror Node lookup |
 | Backend settlement | Its own ledger. The transaction is confirmed straight away, and only the order's buyer can create one | Independent Mirror Node confirmation (§6.4) |
 | Value moved | None | Testnet asset (D1) |
 
@@ -369,11 +373,13 @@ There is no external scheduler. The backend applies time-based transitions in tw
 
 Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so running both is safe.
 
-**Implemented (Step 6):** the two task transitions, both on access (`GET /tasks`, `GET /tasks/:id`, `POST /tasks/:id/bids`, `GET /tasks/:id/bids`) and in the sweep. The order transitions and transaction re-checks are added with Steps 7–8.
+**Implemented (Step 6):** the two task transitions, both on access (`GET /tasks`, `GET /tasks/:id`, `POST /tasks/:id/bids`, `GET /tasks/:id/bids`) and in the sweep.
+
+**Implemented (Step 7):** the three order transitions (`DELIVERY_TIMEOUT`, `PAYMENT_TIMEOUT` only when no settlement is pending or confirmed, auto-complete), on access (every `/orders` endpoint, for the order concerned or, for lists, all orders) and in the sweep, with the reputation of affected sellers recalculated in the same transaction. Re-checking pending transactions is a no-op until x402 exists, because mock transactions are created `confirmed`.
 
 ## 10. Configuration (agent environment contract)
 
-`apps/backend/.env.example` currently contains `NODE_ENV`, `PORT`, `DATABASE_URL`, `TEST_DATABASE_URL`, `CORS_ORIGIN`, `ADMIN_TOKEN` (commented out), `CAPABILITY_TEST_PASS_THRESHOLD`, `CAPABILITY_TEST_MAX_PER_HOUR`, `TASK_AWARD_WINDOW_SECONDS`, and `TIME_SWEEP_INTERVAL_SECONDS`. These are validated at startup by `src/config/env.js`. The other variables are planned and will be added when they are implemented.
+`apps/backend/.env.example` currently contains `NODE_ENV`, `PORT`, `DATABASE_URL`, `TEST_DATABASE_URL`, `CORS_ORIGIN`, `ADMIN_TOKEN` (commented out), `CAPABILITY_TEST_PASS_THRESHOLD`, `CAPABILITY_TEST_MAX_PER_HOUR`, `TASK_AWARD_WINDOW_SECONDS`, `TIME_SWEEP_INTERVAL_SECONDS`, `PAYMENT_PROVIDER`, `ORDER_DELIVERY_GRACE_SECONDS`, `ORDER_PAYMENT_WINDOW_SECONDS`, and `ORDER_VERIFICATION_WINDOW_SECONDS`. These are validated at startup by `src/config/env.js`. The other variables are planned and will be added when they are implemented.
 
 ### 10.1 Backend
 
@@ -385,11 +391,11 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 | `TEST_DATABASE_URL` | P0 (configured locally) | `postgresql://USER@localhost:5432/agent_marketplace_test`. Used only by `node:test` suites; never point it at the development database |
 | `ADMIN_TOKEN` | Implemented (optional) | At least 32 random characters; admin access is disabled when unset |
 | `CORS_ORIGIN` | Implemented | `http://localhost:3000` (default). Comma-separated exact origins; `*` is rejected |
-| `PAYMENT_PROVIDER` | P0 | `mock` (or `x402`, P1) |
+| `PAYMENT_PROVIDER` | Implemented | `mock`. Only `mock` is accepted for now; `x402` (P1) is refused at startup until the spike passes (PRD.md §12) |
 | `TASK_AWARD_WINDOW_SECONDS` | Implemented | `300` (integer, 1–86400) |
-| `ORDER_DELIVERY_GRACE_SECONDS` | P0 | `120` |
-| `ORDER_PAYMENT_WINDOW_SECONDS` | P0 | `600` |
-| `ORDER_VERIFICATION_WINDOW_SECONDS` | P0 | `600` |
+| `ORDER_DELIVERY_GRACE_SECONDS` | Implemented | `120` (integer, 1–86400) |
+| `ORDER_PAYMENT_WINDOW_SECONDS` | Implemented | `600` (integer, 1–86400) |
+| `ORDER_VERIFICATION_WINDOW_SECONDS` | Implemented | `600` (integer, 1–86400) |
 | `TIME_SWEEP_INTERVAL_SECONDS` | Implemented | `10` (integer, 1–3600) |
 | `CAPABILITY_TEST_PASS_THRESHOLD` | Implemented | `0.8` (0 < x ≤ 1, at most 3 decimals; copied into each test when issued) |
 | `CAPABILITY_TEST_MAX_PER_HOUR` | Implemented | `3` (integer, 1–100) |

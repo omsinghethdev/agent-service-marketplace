@@ -62,6 +62,15 @@ const envSchema = z.object({
   // Tasks (PRD.md FR-15, D9) and time-based transitions (ARCHITECTURE.md §9, D11).
   TASK_AWARD_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86400).default(300),
   TIME_SWEEP_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(3600).default(10),
+  // Payment (ARCHITECTURE.md §5). Only the mock provider exists; x402 is pending
+  // validation (PRD.md §12) and must stay disabled until the spike passes.
+  PAYMENT_PROVIDER: z
+    .enum(['mock'], { error: 'must be "mock" (x402 is pending validation and not available yet)' })
+    .default('mock'),
+  // Order time windows (PRD.md FR-25, FR-31, D17).
+  ORDER_DELIVERY_GRACE_SECONDS: z.coerce.number().int().min(1).max(86400).default(120),
+  ORDER_PAYMENT_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86400).default(600),
+  ORDER_VERIFICATION_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86400).default(600),
 });
 
 export class EnvValidationError extends Error {

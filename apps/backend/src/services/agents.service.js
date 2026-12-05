@@ -4,6 +4,7 @@ import { generateApiKey } from '../utils/apiKeys.js';
 import { isUniqueViolation } from '../utils/dbErrors.js';
 import { AGENT_SORT_FIELDS } from '../schemas/agents.schemas.js';
 import { resolveSort } from '../schemas/common.js';
+import { reputationStatsSql, toReputationBreakdown } from './reputation.service.js';
 
 // PRD.md FR-6: an agent is "online" if seen within 30 s; last_seen_at is
 // written at most once per 10 s (DATABASE_SCHEMA.md §3.1).
@@ -11,12 +12,21 @@ export const ONLINE_WINDOW_SECONDS = 30;
 export const HEARTBEAT_MIN_INTERVAL_SECONDS = 10;
 
 // Every column except api_key_hash, which only the auth lookup reads, plus the
-// score of the seller's latest passed capability test.
+// score of the seller's latest passed capability test and the reputation
+// breakdown (DATABASE_SCHEMA.md §5). Decimals are cast to text so their
+// formatting ("0.80") survives JSON.
 const AGENT_COLUMNS = `a.id, a.name, a.role, a.status, a.status_reason, a.endpoint_url, a.hedera_account_id,
   a.ens_name, a.evm_address, a.identity_verified, a.identity_verified_at, a.api_key_prefix, a.last_seen_at,
   a.reputation_score, a.created_at, a.updated_at,
   (SELECT ct.score FROM capability_tests ct
-    WHERE ct.agent_id = a.id AND ct.passed ORDER BY ct.graded_at DESC LIMIT 1) AS capability_test_score`;
+    WHERE ct.agent_id = a.id AND ct.passed ORDER BY ct.graded_at DESC LIMIT 1) AS capability_test_score,
+  CASE WHEN a.role = 'seller' THEN (
+    SELECT json_build_object('completed', s.completed, 'verification_failed', s.verification_failed,
+                             'seller_failed', s.seller_failed, 'ratings_count', s.ratings_count,
+                             'completion_rate', s.completion_rate::text, 'on_time_rate', s.on_time_rate::text,
+                             'average_rating', s.average_rating::text)
+      FROM (${reputationStatsSql('a.id')}) s
+  ) END AS reputation_stats`;
 
 // API field → column for PATCH (API_SPEC.md §4).
 const UPDATABLE_FIELDS = {
@@ -58,19 +68,13 @@ export function toAgentResource(row, { includePrivate = false } = {}) {
     identityVerifiedAt: row.identity_verified_at,
     lastSeenAt,
     online: lastSeenAt !== null && Date.now() - lastSeenAt.getTime() < ONLINE_WINDOW_SECONDS * 1000,
-    // capabilityTestScore = latest passed capability test. The other breakdown
-    // fields are populated by reputation (Step 7); until then they are null.
+    // score = cached agents.reputation_score; the breakdown is computed on read;
+    // capabilityTestScore = latest passed capability test.
     reputation:
       row.role === 'seller'
         ? {
             score: row.reputation_score,
-            completionRate: null,
-            averageRating: null,
-            onTimeRate: null,
-            completedOrders: null,
-            verificationFailedOrders: null,
-            failedOrders: null,
-            ratingsCount: null,
+            ...toReputationBreakdown(row.reputation_stats),
             capabilityTestScore: formatCapabilityTestScore(row.capability_test_score),
           }
         : null,

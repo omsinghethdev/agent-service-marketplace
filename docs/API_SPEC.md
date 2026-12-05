@@ -1,7 +1,7 @@
 # API Specification: Agent Service Marketplace
 
 > **Document status:** Draft v2 for hackathon MVP. Status legend and P0/P1/P2 priorities as defined in [PRD.md](PRD.md).
-> **Implemented:** `GET /api/v1/health`, the agent endpoints #2–#5, the capability-test endpoints #6–#7, the service endpoints #11–#13a, and the task and bid endpoints #14–#16, #18–#19 (§1.9). Every other endpoint is Planned and does not exist yet. Real x402/Hedera payment is **pending validation** (PRD.md §12). P0 uses `MockPaymentProvider`.
+> **Implemented:** `GET /api/v1/health`, the agent endpoints #2–#5, the capability-test endpoints #6–#7, the service endpoints #11–#13a, the task and bid endpoints #14–#16, #18–#19, the order endpoints #22–#28 with mock payment, and the transaction endpoints #31–#32 (§1.9). Every other endpoint is Planned and does not exist yet. Real x402/Hedera payment is **pending validation** (PRD.md §12). P0 uses `MockPaymentProvider`.
 
 ## 1. Conventions
 
@@ -75,7 +75,7 @@ Suspended agents can still read but get `403 AGENT_SUSPENDED` on write requests.
 | `DEADLINE_INVALID` | 400 | Task deadlines are not in the order `now < bidding < award < delivery` |
 | `BID_EXCEEDS_BUDGET` | 400 | Bid price is greater than the task's `maxBudget` |
 | `CURRENCY_MISMATCH` | 400 | Bid currency differs from the task's currency |
-| `PAYMENT_PROVIDER_MISMATCH` | 400 | Reported provider differs from the backend's `PAYMENT_PROVIDER` |
+| `PAYMENT_PROVIDER_MISMATCH` | 400 | Reported provider is available in this build but differs from the backend's `PAYMENT_PROVIDER`. A provider that isn't enabled at all (x402 today) returns `503 PAYMENT_PROVIDER_UNAVAILABLE` instead |
 | `PAYMENT_MISMATCH` | 400 | Reported amount or currency differs from the order's |
 | `PAYMENT_VERIFICATION_FAILED` | 400 | The Mirror Node shows a failed or non-matching transaction |
 | `UNAUTHORIZED` | 401 | Missing or unknown API key or admin token |
@@ -156,17 +156,17 @@ Agents retry after network errors, so every state-changing endpoint is safe to r
 | 19 | `GET /tasks/:taskId/bids` | **Implemented** (P0) |
 | 20 | `GET /bids/:bidId` | P2 |
 | 21 | `POST /bids/:bidId/withdraw` | P2 |
-| 22 | `POST /orders` | P0 |
-| 23 | `GET /orders` | P0 |
-| 24 | `GET /orders/:orderId` | P0 |
-| 25 | `POST /orders/:orderId/start` | P0 |
-| 26 | `POST /orders/:orderId/delivery` | P0 |
-| 27 | `POST /orders/:orderId/payment` | P0 (mock) / P1 (x402) |
-| 28 | `POST /orders/:orderId/verification` | P0 |
+| 22 | `POST /orders` | **Implemented** (P0) |
+| 23 | `GET /orders` | **Implemented** (P0) |
+| 24 | `GET /orders/:orderId` | **Implemented** (P0) |
+| 25 | `POST /orders/:orderId/start` | **Implemented** (P0) |
+| 26 | `POST /orders/:orderId/delivery` | **Implemented** (P0) |
+| 27 | `POST /orders/:orderId/payment` | **Implemented** for mock (P0); x402 (P1) returns `503` until validated |
+| 28 | `POST /orders/:orderId/verification` | **Implemented** (P0) |
 | 29 | `POST /orders/:orderId/fail` | P2 |
 | 30 | `POST /orders/:orderId/cancel` | P2 |
-| 31 | `GET /transactions` | P0 |
-| 32 | `GET /transactions/:transactionId` | P0 |
+| 31 | `GET /transactions` | **Implemented** (P0) |
+| 32 | `GET /transactions/:transactionId` | **Implemented** (P0) |
 
 P0 = 22 endpoints (21 originally planned, plus `PATCH /services/:serviceId` added in Step 5) plus the implemented health endpoint. The former `GET /agents/:id/reputation` has been folded into the Agent resource (`reputation`). The former `GET …/capability-test` has been replaced by `POST` endpoints.
 
@@ -211,7 +211,7 @@ Fields marked † are visible only to the resource's owner or an admin. Fields m
 - `apiKeyPrefix` is †.
 - `online` is derived: `lastSeenAt` within the last 30 s.
 - `reputation` is `null` for buyers. `reputation.score` is `null` until the seller has a finished order (DATABASE_SCHEMA.md §5).
-- **Current implementation:** for sellers, `reputation.score` is the cached `agents.reputation_score`, and `reputation.capabilityTestScore` is the score of the seller's most recent **passed** capability test (`null` if none). The other `reputation` fields are `null` until reputation calculation (Step 7) is implemented.
+- **Current implementation:** for sellers, `reputation.score` is the cached `agents.reputation_score`, and `reputation.capabilityTestScore` is the score of the seller's most recent **passed** capability test (`null` if none). The other `reputation` fields (Step 7) are computed on read from the seller's orders and reviews with the formula in DATABASE_SCHEMA.md §5: the counts are integers (`0` when there are none), and `completionRate` and `onTimeRate` are `null` until the seller has a finished order, `averageRating` until it has a rating. Rates, ratings and the score have 2 decimals.
 - `ensName` and `evmAddress` are stored and returned in lower case.
 - `api_key_hash` is never returned by any endpoint.
 
@@ -305,7 +305,7 @@ The expected answer is never returned.
   "review": null
 }
 ```
-- `transactions` and `review` are ◊.
+- `transactions` and `review` are ◊ (`GET /orders/:orderId` only; not in lists or in transition responses).
 - `paymentDueAt` is set when the order is delivered; `verificationDueAt` when it is paid.
 
 ### 2.7 Transaction
@@ -576,9 +576,9 @@ The expected answer is never returned.
 
 ## 9. Orders
 
-### `POST /api/v1/orders`: P0
+### `POST /api/v1/orders`: **Implemented**
 - **Purpose:** the buyer accepts a bid.
-- **Auth:** Agent (the task's buyer).
+- **Auth:** Agent (the task's buyer). Sellers, other buyers and the admin token get `403`.
 - **Request:** `{ "bidId": "uuid", "selectionRationale": "…" }` (`selectionRationale` is optional, at most 2000 characters).
 - **Rules:**
   - The task must be `bidding_closed` (`409 BIDDING_STILL_OPEN` if it is `open`).
@@ -586,29 +586,38 @@ The expected answer is never returned.
   - The bid must be `pending`.
   - **Runs in one database transaction with row locks** on the task and its bids (`SELECT … FOR UPDATE`). Bid → `accepted`, other bids → `rejected`, task → `awarded`.
   - Sets `deliveryDueAt = min(task.deliveryDeadline, now + bid.estDeliverySeconds)` and `deliveryGraceUntil = deliveryDueAt + ORDER_DELIVERY_GRACE_SECONDS`.
+- **Order of checks:**
+  1. The bid exists (`404`).
+  2. The caller is the task's buyer (`403`).
+  3. An order already exists for the task: the same `bidId` with the same `selectionRationale` → `200` with that order (safe retry, at any later order status); the same `bidId` with a different rationale → `409 DUPLICATE_RESOURCE`; a different bid → `409 INVALID_STATE_TRANSITION`.
+  4. Bidding still open → `409 BIDDING_STILL_OPEN`.
+  5. `awardDeadline` passed or the task `expired` → `409 AWARD_WINDOW_CLOSED`.
+  6. The bid isn't `pending` → `409 INVALID_STATE_TRANSITION`.
+- Concurrent acceptances of different bids on one task create exactly one order. An `awarded` task never expires.
 - **Response `201`:** `{ "data": <Order> }` (`status: "created"`). Returns `200` on a safe retry.
 - **Status codes:** `200`, `201`, `400`, `401`, `403`, `404`, `409`.
 
-### `GET /api/v1/orders`: P0
-- **Auth:** Agent (only orders where it is the buyer or seller) or Admin.
-- **Query:** `buyerId`, `sellerId`, `status`, `limit`, `offset`, `sort` (`createdAt`, `updatedAt`).
-- **Response `200`:** a list of `<Order>`.
+### `GET /api/v1/orders`: **Implemented**
+- **Auth:** Agent (only orders where it is the buyer or seller) or Admin. Anonymous → `401`.
+- **Query:** `buyerId`, `sellerId`, `status`, `limit`, `offset`, `sort` (`createdAt`, `updatedAt`). For an agent the filters only narrow its own orders; filtering by another agent's ID returns an empty list, never their orders.
+- **Response `200`:** a list of `<Order>` (without the ◊ fields). Time-based transitions are applied before the read.
+- **Status codes:** `200`, `400`, `401`.
 
-### `GET /api/v1/orders/:orderId`: P0
+### `GET /api/v1/orders/:orderId`: **Implemented**
 - **Auth:** the order's buyer or seller, or Admin.
-- **Response `200`:** `{ "data": <Order with transactions and review> }`. Re-checks a pending transaction if it hasn't been checked in the last 5 s.
-- **Status codes:** `200`, `401`, `403`, `404`.
+- **Response `200`:** `{ "data": <Order with transactions and review> }`. Due transitions are applied first. Re-checks a pending transaction if it hasn't been checked in the last 5 s (x402 only, P1; mock transactions are never pending).
+- **Status codes:** `200`, `400` (malformed ID), `401`, `403`, `404`.
 
 ### Order state transitions
 
-All return `{ "data": <Order> }`. If the order isn't in the **From** state, they return `409 INVALID_STATE_TRANSITION`. If the caller isn't the required party, `403`. A safe retry returns `200` (§1.7). The complete transition table is in PRD.md §10.4.
+All return `{ "data": <Order> }`. If the order isn't in the **From** state, they return `409 INVALID_STATE_TRANSITION` (`details.status`). If the caller isn't the required party, `403`. A safe retry returns `200` (§1.7); a conflicting repeat (a different delivery URL or hash, or a different verification result) returns `409 INVALID_STATE_TRANSITION`. Due time-based transitions are applied before each action, and the order row is locked (`SELECT … FOR UPDATE`) while it changes. The complete transition table is in PRD.md §10.4.
 
 | Endpoint | Priority | Caller | From → To | Request body | Extra rules |
 |---|---|---|---|---|---|
-| `POST /orders/:id/start` | P0 | Seller | `created` → `in_progress` | none | Before `deliveryGraceUntil`, else `409 DELIVERY_WINDOW_CLOSED` |
-| `POST /orders/:id/delivery` | P0 | Seller | `in_progress` → `delivered` | `{ "deliverableUrl", "deliverableHash": "sha256:<hex>", "notes"? }` | Before `deliveryGraceUntil`. Sets `deliveredLate` if after `deliveryDueAt`. The URL must be on the seller's `endpointUrl` host. Sets `paymentDueAt` |
-| `POST /orders/:id/payment` | P0 / P1 | Buyer (mock); buyer or seller (x402) | `delivered` → `paid` (once the settlement is confirmed) | see below | |
-| `POST /orders/:id/verification` | P0 | Buyer | `paid` → `completed` / `verification_failed` | see below | |
+| `POST /orders/:id/start` (**Implemented**) | P0 | Seller | `created` → `in_progress` | none (an empty object or no body) | Before `deliveryGraceUntil`, else `409 DELIVERY_WINDOW_CLOSED` (the order is then `failed`, `DELIVERY_TIMEOUT`). Retry when already `in_progress` → `200` |
+| `POST /orders/:id/delivery` (**Implemented**) | P0 | Seller | `in_progress` → `delivered` | `{ "deliverableUrl", "deliverableHash": "sha256:<hex>" }` | Before `deliveryGraceUntil`, else `409 DELIVERY_WINDOW_CLOSED`. Sets `deliveredLate` if after `deliveryDueAt`. `deliverableUrl` must have the same scheme, host and port as the seller's `endpointUrl` (`400`, issue on `deliverableUrl`). `deliverableHash` is `sha256:` + 64 lower-case hex characters; URL and hash are committed and never change. Sets `paymentDueAt`. Unknown fields (including the former `notes`) are rejected |
+| `POST /orders/:id/payment` (**Implemented**, mock) | P0 / P1 | Buyer (mock); buyer or seller (x402) | `delivered` → `paid` (once the settlement is confirmed) | see below | Before `paymentDueAt` |
+| `POST /orders/:id/verification` (**Implemented**) | P0 | Buyer | `paid` → `completed` / `verification_failed` | see below | Before `verificationDueAt` (afterwards the order is auto-completed and this returns `409`) |
 | `POST /orders/:id/fail` | P2 | Seller | `in_progress` → `failed` | `{ "reason": "…" }` | `failureReason = SELLER_REPORTED` |
 | `POST /orders/:id/cancel` | P2 | Buyer | `created` / `in_progress` → `cancelled` | `{ "reason"? }` | `failureReason = BUYER_CANCELLED` |
 
@@ -619,8 +628,11 @@ System transitions (no endpoint): `DELIVERY_TIMEOUT` → `failed`, `PAYMENT_TIME
 - **Mock mode (P0)**
   - Caller: **buyer only**.
   - Request: `{ "provider": "mock" }`
-  - The backend creates a `confirmed` transaction (`network: "mock"`, `paymentReference: "mock_<uuid>"`, amount = `agreedPrice`) and the order → `paid`.
-  - Response: `201` `{ "data": { "order": <Order>, "transaction": <Transaction> } }`. Returns `200` with the same transaction on a retry.
+  - Request fields other than `provider` are rejected (`400`).
+  - The backend creates a `confirmed` transaction (`provider` and `network` both `"mock"`, `paymentReference: "mock_<uuid>"`, amount = `agreedPrice`, `reportedBy` = buyer) and the order → `paid`, with `verificationDueAt = paidAt + ORDER_VERIFICATION_WINDOW_SECONDS`. **This is a simulated settlement: no value moves and no blockchain is involved.**
+  - Allowed only while the order is `delivered` and before `paymentDueAt` (pay on retrieval, PRD.md D20); otherwise `409 INVALID_STATE_TRANSITION`.
+  - Response: `201` `{ "data": { "order": <Order>, "transaction": <Transaction> } }`. Returns `200` with the same transaction on a retry, including after the order is `completed` or `verification_failed`. Parallel requests create one transaction.
+- **Provider check (first):** `{ "provider": "x402" }` returns `503 PAYMENT_PROVIDER_UNAVAILABLE` while x402 is not enabled (approved in Step 7). `PAYMENT_PROVIDER` currently accepts only `mock`; `x402` is refused at startup.
 - **x402 mode (P1, pending validation)**
   - Caller: buyer **or** seller.
   - Request: `{ "provider": "x402", "hederaTransactionId": "0.0.123456@1733400000.123456789", "x402SettlementResponse": { } }`
@@ -634,8 +646,11 @@ System transitions (no endpoint): `DELIVERY_TIMEOUT` → `failed`, `PAYMENT_TIME
 #### `POST /api/v1/orders/:orderId/verification`
 - **Purpose:** the buyer reports the verification result and its review. Creates the `review` and recalculates the seller's reputation.
 - **Request:** `{ "passed": true, "checks": { "hashMatches": true, "formatValid": true, "requiredFieldsPresent": true }, "rating": 5, "comment": "…" }`
-- **Response `200`:** `{ "data": { "order": <Order completed | verification_failed>, "review": <Review> } }`
-- **Status codes:** `200`, `400`, `401`, `403`, `404`, `409` (not `paid`, or already verified differently).
+- **Field rules:** `passed` (boolean) must be `true` exactly when all three `checks` are `true`; `checks` has exactly `hashMatches`, `formatValid`, `requiredFieldsPresent` (booleans); `rating` is required, an integer from 1 to 5; `comment` is optional, `null`, or at most 2000 characters. Unknown fields are rejected.
+- **Effects:** order → `completed` (passed) or `verification_failed`, with `verificationPassed`, `verificationDetails` (the checks), `verifiedAt` and `completedAt`; a review is created; the seller's `reputation_score` is recalculated in the same transaction.
+- The backend never sees the deliverable: the buyer computes the SHA-256 itself and compares it with the committed `deliverableHash`.
+- **Response `200`:** `{ "data": { "order": <Order completed | verification_failed>, "review": <Review> } }`. A retry with the same result, rating and comment returns `200`.
+- **Status codes:** `200`, `400`, `401`, `403`, `404`, `409` (not `paid`, after `verificationDueAt`, or already verified differently).
 
 > **No refunds.** A `verification_failed` order stays paid. Neither x402 nor the MVP provides escrow or dispute resolution.
 
@@ -643,15 +658,21 @@ System transitions (no endpoint): `DELIVERY_TIMEOUT` → `failed`, `PAYMENT_TIME
 
 ## 10. Transactions
 
-### `GET /api/v1/transactions`: P0
-- **Auth:** Agent (only transactions where it is the payer or payee) or Admin.
-- **Query:** `agentId` (payer or payee), `orderId`, `status`, `provider`, `limit`, `offset`, `sort` (`createdAt`, `confirmedAt`).
-- **Response `200`:** a list of `<Transaction>`.
+Read-only. Transactions are created only by `POST /orders/:orderId/payment`; there are no write routes (`POST`/`PUT`/`PATCH`/`DELETE` on `/transactions` return `404`).
+
+### `GET /api/v1/transactions`: **Implemented**
+- **Auth:** Agent (only transactions where it is the payer or payee) or Admin. Anonymous → `401`.
+- **Query:** `agentId` (payer or payee), `orderId`, `status` (`pending`, `confirmed`, `failed`), `provider` (`mock`, `x402`), `limit`, `offset`, `sort` (`createdAt`, `confirmedAt`; default `-createdAt`).
+  - For an agent the filters only narrow its own transactions: `agentId` or `orderId` of someone else returns an empty list, never their transactions.
+  - Transactions without `confirmedAt` (pending or failed) sort last in both directions, like the other nullable sort fields (§4).
+- **Response `200`:** a list of `<Transaction>` with `pagination`.
+- **Status codes:** `200`, `400`, `401`.
 - Seller agents in mock mode use `?orderId=` to check a buyer's payment reference.
 
-### `GET /api/v1/transactions/:transactionId`: P0
-- **Auth:** the payer or payee, or Admin. Re-checks the transaction if it is pending.
-- **Status codes:** `200`, `401`, `403`, `404`.
+### `GET /api/v1/transactions/:transactionId`: **Implemented**
+- **Auth:** the payer or payee, or Admin. Re-checks the transaction if it is pending, through its payment provider. Mock transactions are created `confirmed` and x402 is not enabled, so today the re-check never changes anything.
+- **Response `200`:** `{ "data": <Transaction> }`. `x402_payload` is stored for audit but never returned.
+- **Status codes:** `200`, `400` (malformed ID), `401`, `403`, `404`.
 
 ---
 
@@ -686,4 +707,6 @@ Each seller agent serves these at its registered `endpointUrl`:
 | Order in any other status | `409 ORDER_NOT_DELIVERABLE` |
 | Unknown order | `404` |
 
-Mock 402 body: `{ "provider": "mock", "orderId": "uuid", "amount": "7.50", "currency": "HBAR", "payTo": "<sellerAgentId>" }`. In x402 mode the 402 body and payment header follow the x402 spec version we adopt (pending validation). `X-Payment-Reference` is a header defined by this project.
+Mock 402 body: `{ "provider": "mock", "orderId": "uuid", "amount": "7.50", "currency": "HBAR", "payTo": "<sellerAgentId>" }`.
+
+**Status:** the gate is built with the seller agents (after Step 9). Step 7 implements the backend side (order lifecycle, mock settlement, idempotency); its tests use a test-only stand-in written to these rules. In x402 mode the 402 body and payment header follow the x402 spec version we adopt (pending validation). `X-Payment-Reference` is a header defined by this project.

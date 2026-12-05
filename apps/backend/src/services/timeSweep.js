@@ -1,8 +1,11 @@
 import { applyTaskTransitions } from './tasks.service.js';
+import { applyOrderTransitions } from './orders.service.js';
 
-// In-process sweep for time-based transitions (ARCHITECTURE.md §9, PRD.md D11).
-// Step 6 covers tasks (open → bidding_closed → expired); order transitions are
-// added with orders (Step 7). Runs are never overlapped. Returns a stop function.
+// In-process sweep for time-based transitions (ARCHITECTURE.md §9, PRD.md D11):
+// tasks (open → bidding_closed → expired) and orders (DELIVERY_TIMEOUT,
+// PAYMENT_TIMEOUT, auto-complete). Mock transactions are created confirmed, so
+// there are no pending transactions to re-check until x402 exists (P1).
+// Runs are never overlapped. Returns a stop function.
 export function startTimeSweep({ intervalSeconds, log = console }) {
   let running = false;
 
@@ -11,6 +14,7 @@ export function startTimeSweep({ intervalSeconds, log = console }) {
     running = true;
     try {
       await applyTaskTransitions();
+      await applyOrderTransitions();
     } catch (err) {
       log.error(`[sweep] failed: ${err.code ?? ''} ${err.message}`.trim());
     } finally {

@@ -89,6 +89,26 @@ test('task award window and sweep interval default to 300 and 10, and are valida
   }
 });
 
+test('payment provider and order windows default to mock, 120, 600 and 600, and are validated', () => {
+  const defaults = loadEnv({ DATABASE_URL: VALID_DB });
+  assert.equal(defaults.PAYMENT_PROVIDER, 'mock');
+  assert.equal(defaults.ORDER_DELIVERY_GRACE_SECONDS, 120);
+  assert.equal(defaults.ORDER_PAYMENT_WINDOW_SECONDS, 600);
+  assert.equal(defaults.ORDER_VERIFICATION_WINDOW_SECONDS, 600);
+
+  // x402 stays disabled until the payment spike passes (PRD.md §12).
+  assert.throws(
+    () => loadEnv({ DATABASE_URL: VALID_DB, PAYMENT_PROVIDER: 'x402' }),
+    /PAYMENT_PROVIDER: must be "mock" \(x402 is pending validation/,
+  );
+  for (const key of ['ORDER_DELIVERY_GRACE_SECONDS', 'ORDER_PAYMENT_WINDOW_SECONDS', 'ORDER_VERIFICATION_WINDOW_SECONDS']) {
+    assert.equal(loadEnv({ DATABASE_URL: VALID_DB, [key]: '30' })[key], 30);
+    for (const value of ['0', '1.5', 'abc']) {
+      assert.throws(() => loadEnv({ DATABASE_URL: VALID_DB, [key]: value }), new RegExp(key), `${key}=${value}`);
+    }
+  }
+});
+
 test('PORT is coerced to an integer', () => {
   assert.equal(loadEnv({ DATABASE_URL: VALID_DB, PORT: '4000' }).PORT, 4000);
   assert.throws(() => loadEnv({ DATABASE_URL: VALID_DB, PORT: 'abc' }), /PORT/);

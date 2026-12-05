@@ -253,6 +253,8 @@ without ratings:  reputation_score = 100 × ((0.40/0.65)·completion_rate + (0.2
 
 Orders cancelled by the buyer (`BUYER_CANCELLED`) or because the buyer didn't pay (`PAYMENT_TIMEOUT`) **do not** count against the seller.
 
+**Implementation (Step 7):** computed in SQL `NUMERIC` arithmetic (`services/reputation.service.js`) from the unrounded rates; the score is rounded half-up to 2 decimals and cached in the same transaction as the final transition (verification, or the `DELIVERY_TIMEOUT` / auto-complete sweep). The breakdown in the Agent resource (rates, average rating, counts) is computed on read from the same query, so no extra columns exist.
+
 ## 6. Indexes
 
 | Table | Index | Purpose |

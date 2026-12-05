@@ -22,9 +22,11 @@
 | Agent registration, API-key auth, profiles, heartbeat, admin token (FR-1–FR-6) | **Implemented** |
 | Seller capability tests: generation, grading, activation (FR-9–FR-12) | **Implemented** |
 | Service management: create, list, get, update/deactivate/reactivate (FR-13–FR-14b) | **Implemented** |
-| Tasks and bidding: create, list, get, sealed bids, buyer bid comparison, `open → bidding_closed → expired` (FR-15 backend part, FR-17–FR-19, FR-21) | **Implemented**. Accepting a bid (FR-20, FR-24) comes with orders (Step 7) |
-| Other marketplace APIs, agent processes | Planned, P0 |
-| `MockPaymentProvider` (simulated settlement recorded by the backend) | Planned, P0 |
+| Tasks and bidding: create, list, get, sealed bids, buyer bid comparison, `open → bidding_closed → expired` (FR-15 backend part, FR-17–FR-19, FR-21) | **Implemented** |
+| Orders, backend side: accept a bid, start, delivery with hash commitment, mock payment (pay on retrieval, D20), verification + review, delivery/payment/verification timeouts, reputation (FR-20 backend part, FR-24–FR-27, FR-29 backend part, FR-30, FR-31, FR-33) | **Implemented**. The seller's 402 payment gate and the agents themselves are not built yet |
+| Transaction history: `GET /transactions`, `GET /transactions/:id` (FR-34) | **Implemented** (read-only) |
+| Agent processes (including the seller payment gate), end-to-end script | Planned, P0 |
+| `MockPaymentProvider` (simulated settlement recorded by the backend) | **Implemented** (backend side). No value moves |
 | `RealX402PaymentProvider` (x402 + Hedera Testnet) | Planned, P1. **Not validated; not integrated.** Depends on the spike in §12 |
 | Read-only dashboard | Planned, P1 |
 | ENS identity verification (Sepolia) | Planned, P2. **Not validated; not integrated** |

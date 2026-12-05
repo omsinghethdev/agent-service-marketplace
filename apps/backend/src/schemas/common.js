@@ -14,6 +14,18 @@ export const SERVICE_TYPES = [
 
 export const TASK_STATUSES = ['open', 'bidding_closed', 'awarded', 'expired', 'cancelled'];
 export const BID_STATUSES = ['pending', 'accepted', 'rejected', 'withdrawn'];
+export const ORDER_STATUSES = [
+  'created',
+  'in_progress',
+  'delivered',
+  'paid',
+  'completed',
+  'verification_failed',
+  'failed',
+  'cancelled',
+];
+export const PAYMENT_PROVIDERS = ['mock', 'x402'];
+export const TRANSACTION_STATUSES = ['pending', 'confirmed', 'failed'];
 
 export const uuidParam = z.uuid();
 

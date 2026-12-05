@@ -1,5 +1,6 @@
 // Fixtures for task and bid tests. Import after ./testEnv.js.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { pool } from '../../src/config/db.js';
 
 export const inSeconds = (seconds) => new Date(Date.now() + seconds * 1000).toISOString();
@@ -90,4 +91,47 @@ export function marketplace(client) {
   }
 
   return { buyer, activeSeller, createTask, bid, createService };
+}
+
+// --- orders (Step 7) -----------------------------------------------------------
+
+export const sha256 = (content) => `sha256:${createHash('sha256').update(content).digest('hex')}`;
+
+// Moves order deadlines with SQL so tests never sleep. Every UPDATE sets updated_at.
+export const setOrderTimes = (orderId, assignments) =>
+  pool.query(`UPDATE orders SET ${assignments}, updated_at = now() WHERE id = $1`, [orderId]);
+
+export const rawOrder = async (orderId) => (await pool.query('SELECT * FROM orders WHERE id = $1', [orderId])).rows[0];
+
+// A task with one pending bid per seller, bidding closed, and the first bid accepted.
+// Returns { buyer, sellers, task, bids, order }.
+export async function awardedOrder(client, { sellers: sellerAgents, bid: bidOverrides = {}, rationale } = {}) {
+  const m = marketplace(client);
+  const buyer = await m.buyer();
+  const sellers = sellerAgents ?? [await m.activeSeller(), await m.activeSeller()];
+  const task = await m.createTask(buyer);
+  const bids = [];
+  for (const [i, seller] of sellers.entries()) {
+    bids.push(await m.bid(seller, task.id, { price: `${7 + i}.50`, ...bidOverrides }));
+  }
+  await endBidding(task.id);
+  const res = await client.call('POST', '/orders', {
+    token: buyer.apiKey,
+    body: { bidId: bids[0].id, ...(rationale !== undefined ? { selectionRationale: rationale } : {}) },
+  });
+  assert.equal(res.status, 201, res.raw);
+  return { buyer, sellers, task, bids, order: res.body.data };
+}
+
+// Moves an awarded order to `delivered` through the API. Returns the delivered order.
+export async function deliveredOrder(client, ctx, content = '{"ok":true}') {
+  const seller = ctx.sellers[0];
+  let res = await client.call('POST', `/orders/${ctx.order.id}/start`, { token: seller.apiKey });
+  assert.equal(res.status, 200, res.raw);
+  res = await client.call('POST', `/orders/${ctx.order.id}/delivery`, {
+    token: seller.apiKey,
+    body: { deliverableUrl: `${seller.endpointUrl}/deliverables/${ctx.order.id}`, deliverableHash: sha256(content) },
+  });
+  assert.equal(res.status, 200, res.raw);
+  return res.body.data;
 }
