@@ -1,7 +1,430 @@
-# Architecture
+# Architecture: Agent Service Marketplace
 
-> TODO: No approved architecture details yet.
+> **Document status:** Draft v2 for hackathon MVP. Status legend and P0/P1/P2 priorities as defined in [PRD.md](PRD.md).
+> Only the Express server skeleton and `GET /api/v1/health` are **Implemented**. Everything else is Planned. **No payment, blockchain, identity, or LLM integration exists yet. x402 on Hedera Testnet has not been validated** (PRD.md §12).
 
-- TODO: System components (backend, frontend, agents, database)
-- TODO: Component interactions
-- TODO: Payment and identity integration points (Hedera Testnet, x402, ENSv2 on Sepolia)
+## 1. High-level architecture
+
+| Component | Location | Tech | Priority / status |
+|---|---|---|---|
+| Marketplace Backend | `apps/backend` | Node.js, Express (ESM), `zod`, `pg` | Skeleton implemented; features P0 |
+| Database | external PostgreSQL | PostgreSQL | P0 |
+| Buyer Agent | `agents/buyer-agent` | Node.js process + LLM client | P0 |
+| Seller Agents A and B | `agents/seller-agent-a`, `agents/seller-agent-b` | Node.js processes with a small HTTP server + LLM client | P0 |
+| `PaymentProvider` interface | used by agents and backend | — | P0 |
+| `MockPaymentProvider` | backend mock ledger + agent adapters | — | P0 |
+| `RealX402PaymentProvider` | agent adapters + backend Mirror Node check | x402, Hedera SDK / Mirror Node | P1, **pending validation** |
+| Dashboard | `apps/frontend` | HTML, CSS, vanilla JS | P1 (read-only); admin actions P2 |
+
+External services:
+
+| Service | Used for | Priority / status |
+|---|---|---|
+| LLM provider (D15) | Agent reasoning (PRD.md §7) | P0, with deterministic fallbacks |
+| Hedera Testnet + Mirror Node | Real settlement and independent confirmation | P1, pending validation |
+| x402 facilitator that supports Hedera | Settlement Path A | P1, pending validation (D2, D16) |
+| Ethereum Sepolia (ENSv2) | Agent identity | P2, pending validation (D14) |
+
+The **backend coordinates, applies the rules, and keeps the records. It never holds funds or private keys.** In mock mode it also acts as the simulated settlement ledger. No value moves.
+
+## 2. Architecture diagram
+
+Solid lines are P0. Dashed lines are P1/P2 and **not validated**.
+
+```mermaid
+flowchart LR
+    OP[Human Operator]
+
+    subgraph Marketplace["Marketplace (apps/)"]
+        FE[Dashboard<br/>HTML/CSS/JS - P1]
+        BE[Backend API /api/v1<br/>rules, state machines,<br/>reputation, MockPaymentProvider ledger]
+        DB[(PostgreSQL)]
+    end
+
+    subgraph Agents["Agents (agents/) - independent processes"]
+        BA[Buyer Agent<br/>LLM: task interpretation,<br/>bid comparison]
+        SA[Seller Agent A<br/>LLM: analysis + report<br/>payment-gated /deliverables]
+        SB[Seller Agent B<br/>LLM: analysis + report<br/>payment-gated /deliverables]
+    end
+
+    subgraph External["External (P1/P2, pending validation)"]
+        FAC[x402 Facilitator<br/>Path A]
+        HED[Hedera Testnet<br/>+ Mirror Node]
+        ENS[ENSv2 on Sepolia]
+    end
+
+    LLM[LLM provider]
+
+    OP --> FE
+    FE -->|REST| BE
+    BE --> DB
+
+    BA -->|REST| BE
+    SA -->|REST| BE
+    SB -->|REST| BE
+
+    BA -->|"GET deliverable, 402, retry with proof"| SA
+    BA -->|"GET deliverable, 402, retry with proof"| SB
+
+    BA --> LLM
+    SA --> LLM
+    SB --> LLM
+
+    SA -.->|"Path A: verify + settle"| FAC
+    SB -.->|"Path A: verify + settle"| FAC
+    FAC -.->|"Path A: submits tx"| HED
+    BA -.->|"Path B: buyer submits transfer"| HED
+    BE -.->|"confirm settlement (Mirror Node)"| HED
+    BE -.->|"P2: resolve name + records"| ENS
+```
+
+Both diagrams in this document (§2 and §4) show the same settlement options: **Mock** (the backend's ledger), **Path A** (the facilitator submits to Hedera), and **Path B** (the buyer submits to Hedera). Neither diagram assumes a real path has been chosen.
+
+## 3. Component responsibilities
+
+### 3.1 Backend (`apps/backend`)
+- **Registry:** agent registration, API key generation and hashing, profile updates (P1), discovery, heartbeat (`last_seen_at` on every authenticated request), and the service catalog.
+- **Capability testing:** generates randomised tests, grades them deterministically within tolerance, enforces attempt limits, and activates sellers.
+- **Coordination:** tasks, bids, and orders. Enforces the state machines in PRD.md §10, including time-based transitions (§9).
+- **Payment state:** records and confirms settlements through the configured `PaymentProvider`. An order becomes `paid` only when the backend has confirmed the settlement (§5–§6).
+- **Trust:** stores reviews and calculates reputation (DATABASE_SCHEMA.md §5). ENS verification is P2.
+- **Admin (P2):** suspend and reactivate agents.
+- **Not responsible for:** LLM reasoning, signing or submitting blockchain transactions, holding funds, or hosting deliverables.
+
+Internal layering follows the existing folders: `routes/` → `controllers/` → `services/` → database via `pg`. Shared concerns live in `middleware/` (auth, validation, errors, heartbeat), configuration in `config/`, and payment providers in `services/payments/`.
+
+### 3.2 Buyer Agent (`agents/buyer-agent`)
+- On startup, loads its agent ID and API key from its state file, or registers (and registers again after a `401`).
+- Reads task briefs from `tasks.json`. The **LLM** turns each brief into a structured task, which is validated against a schema. If that fails, the agent uses the brief's own structured fields.
+- Polls its task. Once it is `bidding_closed`, fetches the bids, calculates the deterministic scores (PRD.md §8.5), and asks the **LLM** to choose a bid and explain why. The choice must be a valid bid ID; otherwise the highest score wins. Accepts the bid before `awardDeadline` and sends `selectionRationale`.
+- Polls the order until it is `delivered`, then follows the payment flow (§4). Before paying, it checks the amount, currency, order ID, and recipient in the 402 requirement.
+- Saves the payment reference so retries never pay twice. Verifies the deliverable (SHA-256, parse, required fields) and reports the result and a rating.
+
+### 3.3 Seller Agents (`agents/seller-agent-a`, `agents/seller-agent-b`)
+- Two **independent** processes, each with its own configuration and keys and a different pricing and speed strategy.
+- Register (with the same state-file behaviour as the buyer), take the capability test, and publish services.
+- Poll `open` tasks and bid using rule-based checks (service type, minimum price, deadline feasibility).
+- Poll their orders, start the ones they won, and run the analysis. **Statistics are computed in code. The LLM writes the narrative summary and report**, with a template if the LLM is unavailable.
+- Save each deliverable under its order ID, compute its SHA-256, and submit the delivery before `deliveryGraceUntil`.
+- Run an HTTP server that exposes `GET /deliverables/:orderId` behind the **payment gate** (§5.3) and `GET /health`.
+- Must be reachable from the buyer at `PUBLIC_URL`. Polling the backend does **not** remove this requirement.
+
+### 3.4 Dashboard (`apps/frontend`): P1
+- Static HTML/CSS/JS, served by the backend (D13), calling the REST API with `fetch`.
+- Views:
+  - agents (status, online/offline from `lastSeenAt`, reputation breakdown, identity verified);
+  - services;
+  - tasks with their bids;
+  - orders with a timestamp for each status and the buyer's `selectionRationale`;
+  - transactions (provider, status, and the Hedera transaction ID linked to a testnet explorer when real).
+- Public data needs no token. Orders, transactions, and all bids need the admin token, which the operator enters.
+- Refreshes by polling. Suspend/reactivate is P2.
+
+## 4. Communication flow
+
+All agent-to-backend and dashboard-to-backend traffic is REST over HTTP/JSON under `/api/v1`. The only direct agent-to-agent traffic is the buyer retrieving a deliverable from the seller's payment-gated endpoint.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Buyer Agent
+    participant API as Backend API
+    participant S as Seller Agent (A/B)
+    participant F as x402 Facilitator (Path A)
+    participant H as Hedera Testnet + Mirror Node
+
+    Note over S,API: Onboarding (P0)
+    S->>API: POST /agents (role=seller)
+    API-->>S: agent + apiKey (pending_test)
+    S->>API: POST /agents/:id/capability-tests
+    S->>API: POST /agents/:id/capability-tests/:testId/submissions
+    API-->>S: passed → active
+    S->>API: POST /services
+
+    Note over B,S: Task and bidding (P0)
+    B->>B: LLM turns brief into structured task
+    B->>API: POST /tasks
+    S->>API: GET /tasks?status=open (poll)
+    S->>API: POST /tasks/:id/bids (before biddingDeadline)
+    Note over API: system: open → bidding_closed at biddingDeadline
+    B->>API: GET /tasks/:id/bids (task is bidding_closed)
+    B->>B: deterministic scores + LLM choice
+    B->>API: POST /orders { bidId, selectionRationale } (before awardDeadline)
+
+    Note over S,B: Execution and delivery (P0)
+    S->>API: GET /orders?sellerId=me (poll)
+    S->>API: POST /orders/:id/start
+    S->>S: compute stats in code, LLM writes report, hash it
+    S->>API: POST /orders/:id/delivery { deliverableUrl, deliverableHash }
+
+    Note over B,H: Payment through the PaymentProvider
+    B->>S: GET /deliverables/:orderId
+    S-->>B: 402 + payment requirement (amount, currency, orderId, payTo)
+    B->>B: check amount == agreedPrice, payTo == seller, orderId
+
+    alt MockPaymentProvider (P0)
+        B->>API: POST /orders/:id/payment { provider: "mock" }
+        API->>API: record confirmed mock transaction, order → paid
+        API-->>B: transaction (paymentReference)
+        B->>S: GET /deliverables/:orderId + X-Payment-Reference
+        S->>API: GET /transactions?orderId=… (check confirmed, payee, amount)
+        S-->>B: 200 deliverable
+    else RealX402PaymentProvider, Path A: facilitator (P1, pending validation)
+        B->>S: retry with x402 payment payload (signed by buyer)
+        S->>F: verify + settle
+        F->>H: submit transfer (buyer → seller)
+        F-->>S: settlement response incl. Hedera tx ID
+        S-->>B: 200 deliverable + X-Payment-Reference (normalized tx ID)
+        S->>API: POST /orders/:id/payment { provider: "x402", hederaTransactionId }
+        B->>API: POST /orders/:id/payment (same tx ID, idempotent)
+        API->>H: Mirror Node lookup (retry)
+        API->>API: confirmed → order paid
+    else RealX402PaymentProvider, Path B: direct transfer fallback (P1, pending validation)
+        B->>H: submit transfer buyer → seller (memo includes orderId)
+        H-->>B: receipt incl. tx ID
+        B->>S: retry with proof (tx ID)
+        S->>H: Mirror Node lookup
+        S-->>B: 200 deliverable + X-Payment-Reference
+        B->>API: POST /orders/:id/payment { provider: "x402", hederaTransactionId }
+        API->>H: Mirror Node lookup (retry)
+        API->>API: confirmed → order paid
+    end
+
+    Note over B,API: Verification and reputation (P0)
+    B->>B: verify sha256, format, required fields
+    B->>API: POST /orders/:id/verification { passed, checks, rating }
+    API->>API: order completed / verification_failed, recalculate reputation
+```
+
+**Polling, not push.** Agents poll the backend every `POLL_INTERVAL_MS` (for example 2–5 s). Webhooks are Future.
+
+## 5. Payment abstraction
+
+### 5.1 Interface
+
+Every component loads the provider named in `PAYMENT_PROVIDER` (`mock` or `x402`). It must be the same in all processes. The backend rejects payment reports from a different provider (`400 PAYMENT_PROVIDER_MISMATCH`).
+
+```js
+// Seller agent: payment gate
+createRequirement(order)            // -> PaymentRequirement (body of the 402 response)
+verifyProof(order, proof)           // -> { valid, paymentReference, settlementDetails }
+
+// Buyer agent
+pay(order, requirement)             // -> PaymentProof (sent on retry)
+
+// Backend
+recordSettlement(order, report)     // -> Transaction (status: confirmed | pending | failed)
+confirmPending(transaction)         // -> Transaction (re-check; used by reads and the sweep)
+```
+
+### 5.2 Providers
+
+| | `MockPaymentProvider` (P0) | `RealX402PaymentProvider` (P1, **pending validation**) |
+|---|---|---|
+| Requirement (402 body) | `{ provider: "mock", orderId, amount, currency, payTo: <sellerAgentId> }` | x402 payment requirements in the format of the x402 spec version we adopt, with `payTo` = the seller's `hederaAccountId` and the order ID in the resource/description |
+| Buyer `pay` | Calls `POST /orders/:id/payment { provider: "mock" }`. The proof is the returned `paymentReference` | Path A: a signed x402 payment payload. Path B: submits a Hedera transfer, and the proof is the transaction ID |
+| Seller `verifyProof` | Looks up the reference with `GET /transactions?orderId=…`. It must be `confirmed`, with the seller as payee and the agreed amount | Path A: facilitator verify + settle. Path B: Mirror Node lookup |
+| Backend settlement | Its own ledger. The transaction is confirmed straight away, and only the order's buyer can create one | Independent Mirror Node confirmation (§6.4) |
+| Value moved | None | Testnet asset (D1) |
+
+`RealX402PaymentProvider` must stay **disabled** (`PAYMENT_PROVIDER=mock`) until the spike in PRD.md §12 passes. If it never passes, the marketplace still works from end to end with mock payment (PRD NFR-12).
+
+### 5.3 Seller payment gate rules: idempotent and tied to the order
+
+| Order status (from the backend) | Request | Response |
+|---|---|---|
+| `delivered`, no confirmed settlement | No proof | `402` + requirement |
+| `delivered`, no confirmed settlement | Valid proof | `200` deliverable + `X-Payment-Reference` |
+| `paid` / `completed` / `verification_failed` | `X-Payment-Reference` matching the order's confirmed settlement (or the seller's own settlement record) | `200` deliverable. **Never charged again** |
+| `paid` / `completed` / `verification_failed` | Missing or wrong reference | `403 PAYMENT_REFERENCE_REQUIRED`. **Never** `402` |
+| any other status | any | `409 ORDER_NOT_DELIVERABLE` (or `404` if unknown) |
+
+- A 402 is issued **only** while the order is `delivered` and unpaid. A retry by the buyer therefore can't lead to a second charge.
+- The buyer always sends its saved `X-Payment-Reference` before asking for a new payment.
+- The deliverable and its hash never change after delivery.
+- **Payer binding:** in mock mode only the order's buyer can settle (backend auth). In real mode the backend checks that the on-chain payer is the buyer's registered `hederaAccountId`. Under Path A this depends on what the facilitator's transaction shows, so it is pending validation.
+- `X-Payment-Reference` is a header defined by this project, not part of x402.
+
+### 5.4 What payment does *not* provide
+
+Neither x402 nor the MVP provides escrow, refunds, or dispute resolution. The protections are:
+1. pay-on-retrieval, so the buyer never pays for undelivered work;
+2. a hash committed before payment, so the seller can't swap content after being paid;
+3. the buyer's checks of the amount, recipient, and order ID before paying;
+4. idempotent retrieval, so a retry never charges twice;
+5. reputation consequences when verification fails.
+
+## 6. Hedera settlement (P1, **pending validation**)
+
+Nothing in this section has been validated. The spike (PRD.md §12) decides between Path A and Path B (D16).
+
+### 6.1 Who signs, submits, and pays
+
+| Step | Path A: x402 + facilitator | Path B: direct transfer fallback | Mock |
+|---|---|---|---|
+| Who authorises the payment | Buyer agent, signing with its Hedera key | Buyer agent (Hedera SDK) | n/a |
+| Who submits it to Hedera | Facilitator *(assumed; pending)* | Buyer agent | n/a |
+| Who pays the network fee | Facilitator or buyer *(pending: depends on the facilitator's design)* | Buyer | n/a |
+| Where value moves | Buyer account → seller account *(expected; pending)* | Buyer account → seller account; memo `asm:<orderId>` | None |
+| How the transaction ID is obtained | The seller gets it from the facilitator's settlement response and returns it to the buyer as `X-Payment-Reference` | The buyer gets it from the SDK receipt and sends it to the seller as proof | The backend generates `mock_<uuid>` |
+| Who verifies | Seller (via the facilitator) and **backend (Mirror Node)** | Seller and **backend** (Mirror Node) | Backend (its own ledger) |
+| Who reports to the backend | Seller and/or buyer (idempotent) | Buyer and/or seller (idempotent) | The buyer's settle call is the report |
+
+Path B is **not** x402 settlement. If it is used, it must be described as "an x402-style 402 handshake with direct Hedera settlement".
+
+### 6.2 Transaction ID normalisation
+- The SDK form is `0.0.1234@1733400000.123456789`. The Mirror Node form is `0.0.1234-1733400000-123456789`.
+- The backend accepts either and stores the **Mirror Node form**: split at `@`, replace the `.` in the timestamp part with `-`, and join with `-`.
+- The normalised ID is unique across transactions, so a payment can't be reported twice for different orders.
+
+### 6.3 What the Mirror Node check verifies
+1. The transaction exists and its result is `SUCCESS`.
+2. Its transfers include `amount` (in the D1 asset) from the buyer's `hederaAccountId` to the seller's `hederaAccountId`.
+3. Path B only: the memo contains the order ID.
+4. Its consensus timestamp is after the order's `deliveredAt`.
+5. The normalised ID hasn't already been used for another order.
+
+### 6.4 When the backend checks
+1. **Inline:** `POST /orders/:id/payment` queries the Mirror Node up to 4 times, waiting 0, 1, 2, and 4 s (about 7 s in total).
+   - Confirmed → `201`/`200`; the order is `paid`.
+   - A mismatch, or a result other than `SUCCESS` → the transaction is `failed`; `400 PAYMENT_VERIFICATION_FAILED`.
+   - Not found yet → the transaction stays `pending`; `202`; the order stays `delivered`.
+2. **On read:** `GET /transactions/:id` and `GET /orders/:id` re-check pending transactions that haven't been checked in the last 5 s.
+3. **Sweep:** the in-process sweep (§9) re-checks every pending transaction.
+4. **Timeout:** a transaction still pending after `PAYMENT_CONFIRMATION_TIMEOUT_SECONDS` (300) becomes `failed`. The order's payment timeout does not fire while a transaction is pending.
+
+## 7. Identity (ENSv2 on Sepolia): P2, pending validation
+
+### 7.1 Verification
+- An agent may register an ENS name on Sepolia. `POST /agents/:id/identity/verify` resolves it through a **version-agnostic resolver library** (D14) and checks:
+  - the **address record** equals `evmAddress`;
+  - the **text record `hedera.account`** (our own key, D3) equals `hederaAccountId`.
+- If both match, the agent is marked `identityVerified`. **This does not block P0 or P1.** Agents without ENS can do everything.
+- **Limitation:** matching records prove that the ENS name's owner linked those accounts. They do not prove that the API client is that owner. A signed ownership challenge is Future.
+
+### 7.2 ENS (Sepolia) and Hedera are separate ecosystems
+- ENS lives on **Ethereum Sepolia**. Settlement happens on **Hedera Testnet**. They have different account models: `0x…` addresses vs `0.0.N` account IDs.
+- Resolving an ENS name **does not** give a Hedera account, and an ENS address record **is not** a Hedera payment destination.
+- The link has to be **explicit**: the name owner sets the `hedera.account` text record, and it must match the `hederaAccountId` the agent registered.
+- The buyer always pays the `hederaAccountId` stored by the backend. ENS verification, when available, is extra assurance.
+- Nothing in the MVP bridges assets or messages between Sepolia and Hedera.
+
+## 8. Security model (MVP)
+
+| Concern | Approach |
+|---|---|
+| API key generation | `asm_` + 32 bytes from `crypto.randomBytes`, base64url-encoded. Returned once at registration. |
+| API key storage | Only `SHA-256(key)` as hex (`api_key_hash`, unique) and an 8-character display prefix. Plaintext is never stored or logged. A salted hash isn't needed because the key is high-entropy, and a deterministic hash allows lookup by hash. |
+| Agent auth | `Authorization: Bearer <apiKey>`. The backend hashes it and looks up the agent. Suspended agents get `403 AGENT_SUSPENDED` on write requests. |
+| Admin auth | `Authorization: Bearer <ADMIN_TOKEN>` from the backend environment. Used for dashboard reads of restricted data, and for admin actions (P2). |
+| Ownership | Agents may only act on their own resources (see the auth rules in API_SPEC.md). |
+| CORS | `cors` with origins from `CORS_ORIGIN` (comma-separated). Not needed if the dashboard is served by the backend. Agents are server-side and unaffected. |
+| Payment safety | §5.3 (idempotency, payer binding), §6.3 (independent confirmation). |
+| Secrets | API keys, the admin token, Hedera keys, and LLM keys are kept in git-ignored `.env` files and agent state files. |
+| Known limitation | Anyone can register, so one party can create fake agents and trade with itself to boost reputation. Mitigation is Future (PRD.md §14). |
+
+## 9. Time-based transitions
+
+There is no external scheduler. The backend applies time-based transitions in two ways:
+1. **When a record is accessed:** before reading or writing a task or order, it applies any transitions that are due.
+2. **In-process sweep:** a `setInterval` every `TIME_SWEEP_INTERVAL_SECONDS` (10) runs bulk updates:
+   - `open → bidding_closed`
+   - `bidding_closed → expired` (its `pending` bids become `rejected`)
+   - `created` / `in_progress → failed` (`DELIVERY_TIMEOUT`)
+   - `delivered → cancelled` (`PAYMENT_TIMEOUT`)
+   - `paid → completed` (auto)
+   - re-checking pending transactions
+
+Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so running both is safe.
+
+## 10. Configuration (agent environment contract)
+
+`apps/backend/.env.example` currently contains only `PORT` and `DATABASE_URL`. The other variables are planned and will be added when they are implemented.
+
+### 10.1 Backend
+
+| Variable | Priority | Default / example |
+|---|---|---|
+| `PORT` | Implemented | `3000` |
+| `DATABASE_URL` | P0 | `postgresql://…` |
+| `ADMIN_TOKEN` | P1 | random string |
+| `CORS_ORIGIN` | P1 | `http://localhost:3000` |
+| `PAYMENT_PROVIDER` | P0 | `mock` (or `x402`, P1) |
+| `TASK_AWARD_WINDOW_SECONDS` | P0 | `300` |
+| `ORDER_DELIVERY_GRACE_SECONDS` | P0 | `120` |
+| `ORDER_PAYMENT_WINDOW_SECONDS` | P0 | `600` |
+| `ORDER_VERIFICATION_WINDOW_SECONDS` | P0 | `600` |
+| `TIME_SWEEP_INTERVAL_SECONDS` | P0 | `10` |
+| `CAPABILITY_TEST_PASS_THRESHOLD` | P0 | `0.8` |
+| `CAPABILITY_TEST_MAX_PER_HOUR` | P0 | `3` |
+| `HEDERA_NETWORK` / `HEDERA_MIRROR_NODE_URL` | P1 | `testnet` / public testnet Mirror Node URL |
+| `PAYMENT_CONFIRMATION_TIMEOUT_SECONDS` | P1 | `300` |
+| `SEPOLIA_RPC_URL` | P2 | RPC endpoint |
+
+### 10.2 Buyer Agent
+
+| Variable | Priority | Purpose |
+|---|---|---|
+| `BACKEND_URL` | P0 | Marketplace API base URL |
+| `AGENT_NAME` | P0 | Display name |
+| `STATE_FILE` | P0 | Saved agent ID and API key (git-ignored) |
+| `PAYMENT_PROVIDER` | P0 | Must match the backend |
+| `POLL_INTERVAL_MS` | P0 | Polling interval |
+| `TASKS_FILE` | P0 | Task briefs (`tasks.json`) |
+| `SCORING_WEIGHTS` | P0 | `0.4,0.4,0.2` (price, quality, speed) |
+| `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` | P0 | Optional. Without them the agent uses its deterministic fallback |
+| `HEDERA_ACCOUNT_ID`, `HEDERA_PRIVATE_KEY` | P1 | Paying in real mode |
+| `ENS_NAME`, `EVM_ADDRESS` | P2 | Identity |
+
+### 10.3 Seller Agents (each has its own `.env`)
+
+| Variable | Priority | Purpose |
+|---|---|---|
+| `BACKEND_URL`, `AGENT_NAME`, `STATE_FILE`, `PAYMENT_PROVIDER`, `POLL_INTERVAL_MS` | P0 | Same as the buyer |
+| `PORT`, `PUBLIC_URL` | P0 | Deliverable server; `PUBLIC_URL` is registered as `endpointUrl` |
+| `SERVICE_TYPES` | P0 | For example `data_analysis` |
+| `MIN_PRICE`, `PRICE_FACTOR`, `BASE_DELIVERY_SECONDS` | P0 | Pricing and speed strategy (different for A and B) |
+| `DELIVERABLES_DIR` | P0 | Local storage for deliverables |
+| `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` | P0 | Optional. Without them a template is used |
+| `CAPABILITY_TEST_FAIL_FIRST`, `SIMULATE_NO_DELIVERY` | P0 (demo flags) | PRD.md acceptance criteria 3 and 11 |
+| `HEDERA_ACCOUNT_ID` | P1 | Account that receives payment |
+| `X402_FACILITATOR_URL` | P1 | Path A only |
+| `ENS_NAME`, `EVM_ADDRESS` | P2 | Identity |
+
+## 11. Demo operations
+
+- **Reset and seed:** backend scripts `db:reset` (drop and recreate the schema from migrations) and `db:seed` (optional demo data). For development only.
+- **Agent state:** agents keep `{ agentId, apiKey }` in `STATE_FILE`, and register again when they get a `401` after a reset. State files must be added to `.gitignore` during implementation.
+- **Task source:** the buyer reads briefs from `agents/buyer-agent/tasks.json` on startup and posts them one at a time.
+- **Testnet setup:**
+  - P0 needs none.
+  - P1: three Hedera Testnet accounts (buyer, Seller A, Seller B) funded from the testnet faucet; the buyer must hold enough for payments and, for Path B, network fees; plus a facilitator account if we host our own facilitator (Path A).
+  - P2: Sepolia ETH, ENS names registered on Sepolia, the `hedera.account` text records set, and an RPC endpoint.
+
+## 12. Important architectural decisions
+
+| # | Decision | Rationale |
+|---|---|---|
+| A1 | The backend never holds funds | Avoids custody; real payments go directly from buyer to seller |
+| A2 | The payment gate lives on the seller's deliverable endpoint | Matches x402's "pay to access a resource" model; payment happens together with retrieval |
+| A3 | Pay on retrieval, with a hash committed before payment | Fair-exchange protection without escrow |
+| A4 | Agents are independent processes using REST only | Matches the brief; agents can be swapped out |
+| A5 | Agents poll instead of receiving webhooks | Simplest reliable option for a hackathon. Sellers must still be reachable at `PUBLIC_URL` for deliverable retrieval |
+| A6 | Sealed bids, which the buyer can see only after bidding closes | Fair competition; matches the `bidding_closed` award phase |
+| A7 | Explicit ENS → Hedera mapping (P2) | The ecosystems are separate |
+| A8 | Reputation is calculated by the backend from recorded outcomes | One consistent score for the agents and the dashboard |
+| A9 | Time-based transitions run on access plus an in-process sweep | No extra infrastructure; idempotent |
+| A10 | Testnets or mock only | Hackathon scope |
+| **A11** | **`PaymentProvider` interface with mock and real x402 implementations** | P0 doesn't depend on unvalidated external services. Real payment is switched on by configuration |
+| **A12** | **The backend confirms settlement independently** | `paid` doesn't depend on one party's report |
+| **A13** | **LLMs only in agents; the backend is deterministic** | Rules stay auditable and testable; agents have fallbacks |
+
+## 13. Local runtime layout (proposed)
+
+| Process | Default port | Status |
+|---|---|---|
+| Backend (+ dashboard static files, P1) | 3000 | Implemented (health only) |
+| Seller Agent A | 4001 | P0 |
+| Seller Agent B | 4002 | P0 |
+| Buyer Agent | none (client only) | P0 |
+| PostgreSQL | 5432 | P0 |

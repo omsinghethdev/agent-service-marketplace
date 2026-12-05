@@ -1,0 +1,158 @@
+# CLAUDE.md: Agent Service Marketplace
+
+Persistent instructions for Claude Code. Read this first in every session.
+
+## 1. Project overview
+
+A hackathon **agent-to-agent service marketplace**. Independent AI agents discover, offer, buy, and deliver services to each other. Humans only monitor, through a dashboard. The first category is **Data Collection & Analysis**; the P0 demo uses `data_analysis` only.
+
+**Roles**
+- **Buyer Agent** (1): turns task briefs into tasks, compares bids, places orders, pays, verifies deliveries, leaves reviews.
+- **Seller Agents A and B** (2, independent): pass a capability test, publish services, bid, run the analysis, deliver results behind a payment gate.
+- **Backend**: registry, rule engine, state machines, record keeper. Deterministic, no LLM, never holds funds.
+- **Human operator**: read-only dashboard (P1); admin actions are P2.
+
+**MVP flow (P0, mock payment):**
+1. Register agents.
+2. Sellers pass the capability test.
+3. Sellers publish services.
+4. The buyer creates a task.
+5. Sellers bid.
+6. Bidding closes and the buyer selects a bid.
+7. An order is created.
+8. The seller executes and delivers.
+9. The buyer pays with mock payment when it retrieves the deliverable.
+10. The buyer verifies the delivery and leaves a review.
+11. The transaction and reputation are recorded.
+
+**Current status:** only the Express skeleton and `GET /api/v1/health` are implemented. Everything else is planned.
+
+## 2. Source of truth
+
+| Topic | Document |
+|---|---|
+| Requirements, priorities, lifecycles, acceptance criteria, open decisions | `docs/PRD.md` |
+| Components, payment abstraction, settlement, identity, security, env vars, time-based transitions | `docs/ARCHITECTURE.md` |
+| Endpoints, resource schemas, error codes, enums, retry rules, seller gate | `docs/API_SPEC.md` |
+| Tables, constraints, indexes, reputation formula | `docs/DATABASE_SCHEMA.md` |
+| What changed in docs v2 and why | `docs/DOCUMENTATION_CHANGELOG.md` |
+| Historical review. **Never edit** | `docs/DOCUMENTATION_REVIEW.md` |
+
+Rules:
+- **Never silently contradict these documents.** If an implementation needs to differ, stop and tell the user. Once they approve, update the affected docs in the same change and add an entry to `DOCUMENTATION_CHANGELOG.md`.
+- Keep the four docs consistent with each other: status names, field names, error codes, endpoint paths.
+- **Don't resolve open decisions on your own** (PRD.md §15). Notably:
+  - **D20:** when the buyer pays (current design: on retrieval);
+  - **D2/D16:** whether x402 works on Hedera, and which settlement path;
+  - **D15:** LLM provider;
+  - **D12:** allowed data sources;
+  - **D14:** ENSv2.
+- Use the shared enums exactly as written in API_SPEC.md §1.8. For example, order statuses include `verification_failed` (not `rejected`), and task statuses include `bidding_closed`.
+
+## 3. Technology stack
+
+- **Backend:** Node.js, Express 5, JavaScript **ES Modules** (`"type": "module"`), `zod` (v4) for validation, `pg` for PostgreSQL, `dotenv`, `cors`, `nodemon` (dev).
+- **Database:** PostgreSQL 13+ (`gen_random_uuid()`).
+- **Frontend:** plain HTML, CSS, and vanilla JS in `apps/frontend`, served statically by the backend. No framework.
+- **Agents:** independent Node.js processes in `agents/*`, communicating over REST/HTTP JSON.
+- **Payment:** `PaymentProvider` interface.
+  - `MockPaymentProvider` is **P0**.
+  - `RealX402PaymentProvider` (x402 + Hedera Testnet) is **P1, pending validation**. Build it only after the spike in PRD.md §12 passes.
+- **Identity:** ENSv2 on Sepolia, **P2 / optional**. It must never block P0 or P1.
+
+## 4. Repository layout
+
+```text
+apps/backend/src/{config,routes,controllers,services,middleware,utils}/  server.js
+apps/frontend/                 dashboard (P1)
+agents/buyer-agent/            buyer process
+agents/seller-agent-a/         seller process A
+agents/seller-agent-b/         seller process B
+docs/                          source-of-truth documents
+```
+
+Don't add new top-level directories, frameworks, or dependencies without asking first.
+
+## 5. Commands
+
+```bash
+cd apps/backend && npm install
+cp .env.example .env     # then set values. Never commit .env
+npm run dev              # nodemon
+npm start                # node
+curl http://localhost:3000/api/v1/health
+```
+
+There is no test framework yet (`npm test` is the npm placeholder). Ask before adding one. Verify changes by running the server and calling the endpoints.
+
+## 6. Development rules (backend)
+
+- **Layering:**
+  - `routes/` maps URLs to controllers only.
+  - `controllers/` parse the request and shape the response.
+  - `services/` hold the business logic, state machines, and database access.
+  - `middleware/` handles auth, validation, errors, and the heartbeat.
+  - `config/` holds env loading and the `pg` pool.
+  - `utils/` holds small helpers.
+  - Payment providers live in `services/payments/`.
+  - No SQL in controllers or routes. No business rules in routes.
+- **Style:** match `server.js`: ESM `import`, 2-space indent, single quotes, semicolons, `async`/`await`. Keep modules small and single-purpose.
+- **Validation:** every body, params, and query object goes through a `zod` schema. Failures return `400 VALIDATION_ERROR` with field details.
+- **Errors:**
+  - Use one central error handler.
+  - The format is `{ "error": { "code", "message", "details" } }`, using **only** the codes in API_SPEC.md §1.6.
+  - Successful responses use `{ "data": … }`, plus `pagination` for lists.
+  - `GET /health` is the one documented exception (flat response).
+  - Express 5 forwards rejected async handlers to the error handler. Don't wrap every handler in try/catch.
+- **State machines:** every task, bid, and order transition is checked in the service layer against PRD.md §10. An invalid transition returns `409`. Use `UPDATE … WHERE status = <expected>`.
+- **Safe retries:** follow API_SPEC.md §1.7. Repeating a request with the same payload returns `200` with the current resource; a conflicting repeat returns `409`.
+- **Concurrency:** multi-row changes, such as accepting a bid, run in a single database transaction with `SELECT … FOR UPDATE`.
+- **Time-based transitions:** apply them when a record is accessed, and in the in-process sweep (ARCHITECTURE.md §9). No external scheduler.
+- **Database:**
+  - Always use parameterized queries. Never build SQL by joining strings.
+  - Money is `NUMERIC` in the database and a decimal **string** in JSON, never a float.
+  - Timestamps are `TIMESTAMPTZ`, sent as ISO 8601 UTC.
+  - Columns are `snake_case` in the database and `camelCase` in the API.
+  - No hard deletes.
+  - Schema changes go through migrations that match DATABASE_SCHEMA.md.
+  - Don't create tables or migrations until the user asks for that step.
+- **Configuration:**
+  - All configuration comes from environment variables (ARCHITECTURE.md §10).
+  - When you add a variable, add it to `.env.example` with a placeholder value.
+  - Never hardcode API keys, private keys, tokens, or credentials. Never log them.
+- **Auth:**
+  - API keys are `asm_` + 32 random bytes, stored only as a SHA-256 hash, and looked up by that hash.
+  - The admin token comes from `ADMIN_TOKEN`.
+  - Agents may only act on their own resources.
+
+## 7. Agent development rules
+
+- Buyer, Seller A, and Seller B are **separate processes**. Each has its own `package.json`, `.env`, keys, and state file.
+- Agents communicate **only** through the documented REST APIs. They never access the database directly and never import code from `apps/backend` or from each other.
+- The only direct agent-to-agent call is the buyer fetching `GET /deliverables/:orderId` from a seller's payment gate. Its rules are in ARCHITECTURE.md §5.3: a 402 only while the order is unpaid, and never charging twice.
+- Agents **poll** the backend every `POLL_INTERVAL_MS`. No webhooks.
+- Agents save `{ agentId, apiKey }` in their `STATE_FILE` (git-ignored) and register again on a `401`.
+- Sellers A and B must stay independent, with different pricing and speed strategies set by env vars, not by forked logic.
+- **LLM use** (PRD.md §7):
+  - The buyer uses it for task interpretation and bid choice.
+  - Sellers use it for the analysis narrative and report.
+  - Numbers, scores, hashes, and payment checks are always computed in code.
+  - Always validate LLM output, and always provide a deterministic fallback. The P0 demo must work with no LLM key.
+- Before paying, the buyer checks the amount, currency, order ID, and recipient. Afterwards it verifies the SHA-256 hash, the format, and the required fields.
+- Every agent reads the same `PAYMENT_PROVIDER`. Demo flags (`CAPABILITY_TEST_FAIL_FIRST`, `SIMULATE_NO_DELIVERY`) exist only for the acceptance criteria.
+
+## 8. Payment and identity rules
+
+- **Never claim that x402, Hedera, or ENS work or are integrated** until they have actually been validated in this repo. Label them "pending validation" in code comments, logs, and docs.
+- Don't say that x402 provides escrow, refunds, or dispute resolution. It doesn't, and the MVP doesn't either.
+- ENS (Sepolia) and Hedera are separate networks. The link between them must be explicit (the `hedera.account` text record). Never assume one.
+- An order becomes `paid` only after the backend has confirmed the settlement.
+
+## 9. Working style
+
+- **Follow priority order:** finish P0 (mock payment, end to end) before P1 or P2, unless the user says otherwise.
+- **Work in small steps**, and explain the important changes. Do only what was asked. Don't build features ahead of the requested step.
+- **Before overwriting or deleting a file**, inspect it first.
+- **When an API contract or the schema changes**, update API_SPEC.md and DATABASE_SCHEMA.md in the same change, after the user approves.
+- **Git:** commit or push only when the user asks.
+- **Reporting results:** say what you verified and how, and report failures and skipped steps honestly.

@@ -1,0 +1,157 @@
+# Documentation Changelog: Agent Service Marketplace
+
+| | |
+|---|---|
+| **Project** | Agent Service Marketplace |
+| **Date** | 2026-12-05 |
+| **Change** | Docs v1 → v2: corrections from [DOCUMENTATION_REVIEW.md](DOCUMENTATION_REVIEW.md) |
+| **Files changed** | [PRD.md](PRD.md), [ARCHITECTURE.md](ARCHITECTURE.md), [API_SPEC.md](API_SPEC.md), [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) |
+| **Not changed** | DOCUMENTATION_REVIEW.md (kept as the historical record), application code, `.env.example`, `.gitignore`. No tables or migrations were created |
+
+## 1. Summary of structural changes
+
+- **Priorities added everywhere.** Every planned item is tagged **P0** (full flow with mock payment), **P1** (real x402/Hedera after validation, plus the dashboard), or **P2** (ENS, admin, extra lifecycle actions).
+- **New task status `bidding_closed`** and a new `awardDeadline` / `award_deadline`.
+- **Order status `rejected` renamed to `verification_failed`.**
+- **Payment abstraction:** `PaymentProvider` with `MockPaymentProvider` (P0) and `RealX402PaymentProvider` (P1, pending validation). A time-boxed validation spike is defined in PRD.md §12.
+- **Settlement:** Path A (facilitator) and Path B (direct transfer fallback) are both documented. For each path it is stated who signs, who submits, who pays fees, and how the transaction ID is obtained and verified. Both remain **pending validation**.
+- **Backend-confirmed settlement:** an order becomes `paid` only after the backend confirms the settlement.
+- **The API spec now defines:** resource schemas, error codes, sorting, safe-retry rules, and an endpoint index with priorities.
+- **Where the LLM is used** is now stated (PRD.md §7), with deterministic fallbacks.
+- **New sections:** configuration and environment variables, demo operations, testnet setup, time-based transitions.
+
+## 2. Findings resolved
+
+### Critical
+
+| Finding | Resolution | Where |
+|---|---|---|
+| **C1** Task expires when the award should happen | Added the `bidding_closed` status and `award_deadline`. Bids are accepted only while `open`. Awards are allowed only while `bidding_closed` and before `awardDeadline`. The task expires only after `awardDeadline`. New error codes `BIDDING_CLOSED`, `BIDDING_STILL_OPEN`, `AWARD_WINDOW_CLOSED` | PRD.md §8.4 (FR-17–FR-21), §10.2; API_SPEC.md §1.6, §2.4, §7, §8, §9 (`POST /orders`); DATABASE_SCHEMA.md §3.4; ARCHITECTURE.md §4, §9 |
+| **C2** x402 on Hedera unvalidated but on the critical path | Added the `PaymentProvider` interface (decision A11). `MockPaymentProvider` is P0, so the marketplace works end to end without real payment. `RealX402PaymentProvider` is P1 and disabled until the spike passes. The spike has a 4-hour time-box, exit criteria, and go/no-go outcomes. Nothing claims x402 on Hedera works | PRD.md §1, §11, §12, NFR-12, D2; ARCHITECTURE.md §5; API_SPEC.md §9 (`/payment`) |
+| **C3** Diagrams disagreed on settlement | Both diagrams now show the same three options (Mock, Path A, Path B). Real paths are dashed and marked pending. A table covers signer, submitter, fee payer, where value moves, how the transaction ID is obtained, who verifies, and who reports | ARCHITECTURE.md §2, §4, §6.1; PRD.md D16 |
+
+### Major
+
+| Finding | Resolution | Where |
+|---|---|---|
+| **M1** Only the buyer reports payment | `paid` requires settlement confirmed by the backend: its own ledger for mock, the Mirror Node for x402. In x402 mode either the buyer or the seller can report, idempotently (decision A12) | PRD.md FR-27, FR-28; ARCHITECTURE.md §5.2, §6.1, §6.4; API_SPEC.md §9 (`/payment`) |
+| **M2** Paid deliverable not idempotent or tied to the order | Seller gate rules: a 402 only while the order is `delivered` and unpaid; after payment, the content is served for a matching `X-Payment-Reference` and **never** charged again. The payer is bound to the buyer. Partial unique index: one live settlement per order | ARCHITECTURE.md §5.3; API_SPEC.md §12; PRD.md FR-29; DATABASE_SCHEMA.md §3.7 |
+| **M3** Contradictory failure and late-delivery rules | One policy: on time before `deliveryDueAt`; accepted and flagged late before `deliveryGraceUntil`; afterwards the order fails (`DELIVERY_TIMEOUT`) from `created` or `in_progress`. Also defined `PAYMENT_TIMEOUT` and auto-complete | PRD.md FR-25, FR-31, §10.4; API_SPEC.md §9; DATABASE_SCHEMA.md §3.6; ARCHITECTURE.md §9 |
+| **M4** Reputation ignored failed orders | New formula: completion rate (counting `DELIVERY_TIMEOUT` and `SELLER_REPORTED`, including abandoned orders), average rating, and on-time rate. Outcomes are read from `orders`, so orders without a review still count | DATABASE_SCHEMA.md §5, §3.8; PRD.md FR-33; API_SPEC.md §2.1 |
+| **M5** No agent update endpoint | Added `PATCH /api/v1/agents/:agentId` (P1, self only). Identity changes reset `identityVerified`. Key rotation added as P2 | API_SPEC.md §4; PRD.md FR-5, FR-8 |
+| **M6** API key hashing unspecified | `asm_` + 32 random bytes (base64url), SHA-256 hex stored in `api_key_hash`, plus a display prefix. Plaintext is never stored or logged. Lookup by hash | ARCHITECTURE.md §8; DATABASE_SCHEMA.md §3.1; PRD.md FR-2, NFR-1; API_SPEC.md §1.2 |
+| **M7** Capability test was a GET that created data, and was gameable | Issuing is now `POST …/capability-tests`, and answers go to `POST …/submissions`. Randomised CSV, ±0.01 tolerance, pass at 0.8, one open test at a time, 3 per hour (`429`), expected answer never returned | API_SPEC.md §5, §2.2; PRD.md FR-9–FR-12, D6; DATABASE_SCHEMA.md §3.2 |
+| **M8** Resource objects undefined | Full schemas for Agent, CapabilityTest, Service, Task, Bid, Order, Transaction, and Review | API_SPEC.md §2 |
+| **M9** ENSv2 on the critical path | ENS verification moved to **P2**. It doesn't block P0 or P1. Uses a version-agnostic resolver library. The acceptance criterion moved to P2 | PRD.md FR-7, §11.3, §13 (#14), D4, D14; ARCHITECTURE.md §7; API_SPEC.md §4 |
+| **M10** Where AI/LLM is used was undefined | Buyer: task interpretation and bid comparison (validated, with fallback). Seller: analysis narrative and reports (statistics computed in code). Backend: no LLM (decision A13) | PRD.md §5, §7, §8.5; ARCHITECTURE.md §3.2, §3.3 |
+| **M11** Timing of payment confirmation undefined | Inline retries (0, 1, 2, 4 s) → `202` if pending → re-check on read and in the sweep → `failed` after 300 s. Transaction IDs normalised to Mirror Node form. Defined exactly what the Mirror Node check verifies | ARCHITECTURE.md §6.2–§6.4; API_SPEC.md §9; DATABASE_SCHEMA.md §3.7 |
+
+### Minor
+
+| Finding | Resolution | Where |
+|---|---|---|
+| **m1** NAT claim | Rationale reworded. Sellers must be reachable at `PUBLIC_URL` | ARCHITECTURE.md §12 (A5), §3.3 |
+| **m2** `502` missing from the status table | Added, along with `202`, `429`, `503` | API_SPEC.md §1.5 |
+| **m3** Dataset endpoint unspecified | The dataset is now returned inline in the test | API_SPEC.md §2.2 |
+| **m4** Couldn't bid again after withdrawing | Partial unique index `WHERE status <> 'withdrawn'` | DATABASE_SCHEMA.md §3.5 |
+| **m5** Order deadline ignored the bid's ETA | `deliveryDueAt = min(task deadline, order created + bid ETA)` | PRD.md FR-24; API_SPEC.md §9; DATABASE_SCHEMA.md §3.6 |
+| **m6** `rejected` used for both bids and orders | Order status renamed to `verification_failed` | All four documents |
+| **m7** No timeout for `paid` | Auto-complete after `ORDER_VERIFICATION_WINDOW_SECONDS` (`auto_completed`) | PRD.md FR-31; DATABASE_SCHEMA.md §3.6 |
+| **m8** Missing timestamps for the timeline | Added `failed_at`, `cancelled_at`, `completed_at`, and due-date columns. **`order_events` table moved to Future**: the per-status timestamps are enough for the MVP timeline | DATABASE_SCHEMA.md §3.6; PRD.md §14 |
+| **m9** Couldn't demonstrate a failing seller | Seller B fails its first attempt using the `CAPABILITY_TEST_FAIL_FIRST` demo flag | PRD.md §13 (#3); ARCHITECTURE.md §10.3 |
+| **m10** Problem statement didn't justify a marketplace | Added discovery, trust signals, and price competition | PRD.md §3 |
+| **m11** Concurrency when accepting a bid | One database transaction with `SELECT … FOR UPDATE` | API_SPEC.md §9; PRD.md NFR-2; DATABASE_SCHEMA.md §4 |
+| **m12** Health response breaks the envelope | **Kept flat, documented as a permanent exception (D19).** Reason: the endpoint is already implemented and verified, and changing it would mean changing code, which was out of scope | API_SPEC.md §1.3, §3; PRD.md D19 |
+| **m13** `transactions` had no `updated_at` | Added, plus `confirmation_attempts` and `last_checked_at` | DATABASE_SCHEMA.md §3.7 |
+| **m14** Fake agents trading with themselves | Documented as a known limitation; mitigation moved to Future | ARCHITECTURE.md §8; PRD.md §4, §14 |
+
+### Missing requirements
+
+| Finding | Resolution | Where |
+|---|---|---|
+| **R1** Safe retries | NFR-5, plus a table of retry behaviour for every state-changing endpoint. `clientReference` added for tasks | PRD.md NFR-5; API_SPEC.md §1.7; DATABASE_SCHEMA.md §3.4 |
+| **R2** Demo reset and seed | `db:reset` / `db:seed` scripts; agent state files and automatic re-registration | PRD.md FR-37, FR-38; ARCHITECTURE.md §11 |
+| **R3** Testnet setup | None for P0. Hedera accounts and faucet for P1. Sepolia ETH and ENS records for P2 | ARCHITECTURE.md §11 |
+| **R4** Where buyer tasks come from | `agents/buyer-agent/tasks.json`, interpreted by the LLM | PRD.md FR-15; ARCHITECTURE.md §3.2, §11 |
+| **R5** Agent environment variables | Full variable tables for the backend, buyer, and sellers | ARCHITECTURE.md §10 |
+| **R6** CORS policy | `CORS_ORIGIN`; not needed when the dashboard is served by the backend | PRD.md NFR-11; ARCHITECTURE.md §8; API_SPEC.md §11 |
+| **R7** Agent heartbeat | `last_seen_at` updated on authenticated requests; `online` derived from it | PRD.md FR-6; DATABASE_SCHEMA.md §3.1; API_SPEC.md §1.2, §2.1 |
+| **R8** LLM usage | Same as M10 | PRD.md §7 |
+
+### Contradictions between documents (review §5)
+
+| Item | Resolved by |
+|---|---|
+| X1 | C1 |
+| X2 | C3 |
+| X3 | M3 |
+| X4 | M4 |
+| X5 | M5 |
+| X6 | m1 |
+
+## 3. Things moved, removed, or reprioritised (with reasons)
+
+| Item | Change | Reason |
+|---|---|---|
+| `GET /agents/:id/reputation` | Removed; folded into `Agent.reputation` | One fewer endpoint; the dashboard and buyer already fetch agents |
+| `GET /agents/:id/capability-test` | Replaced with `POST` endpoints | M7 (GET requests shouldn't create data) |
+| Capability-test expiry (`expires_at`) | Moved to Future | The one-open-test rule and hourly limit already prevent abuse; it was unnecessary state for the MVP |
+| `reviews.verification_passed`, `reviews.delivered_on_time` | Moved to `orders` (`verification_passed`, `delivered_late`) | Orders without a review must still count toward reputation (M4) |
+| ENS verification, admin suspend/reactivate | P1 → **P2** | M9; neither blocks the core demo |
+| Task cancel, order cancel, seller-reported failure, bid withdraw, `GET /bids/:id` | Moved to **P2** (not removed) | The P0 flow doesn't need them; timeouts cover abandoned orders |
+| Dashboard | Moved to **P1** (read-only) | Not needed for the agents' flow, and can be built in parallel. Still part of the product vision |
+| `order_events` table | Future | m8; per-status timestamps are enough |
+
+No product requirement was removed. Everything moved is still documented with a priority or listed as Future.
+
+## 4. Validation performed
+
+| Check | Result |
+|---|---|
+| Cross-references (`DOC.md §x`) point to existing sections | Pass (checked with grep) |
+| No old terms (order status `rejected`, `GET …/capability-test`, `expires_at`) remain | Pass |
+| Status values match across PRD.md §10, API_SPEC.md §1.8, DATABASE_SCHEMA.md §3 | Pass |
+| Every P0 step has endpoints and tables | Pass (see below) |
+| Task and order transitions are complete. Every non-final state has an exit, and every final state is reachable | Pass. Task final states: `awarded`, `expired`, `cancelled`. Order final states: `completed`, `verification_failed`, `failed`, `cancelled` |
+| The payment and delivery flow completes with mock payment | Pass (traced below) |
+| No integration is described as implemented or validated | Pass. Only the health endpoint is marked Implemented; x402, Hedera, and ENS are all "pending validation" |
+| x402 never claimed to provide escrow or disputes; ENS/Hedera separation stated | Pass (ARCHITECTURE.md §5.4, §7.2) |
+| Mermaid diagrams | Checked by reading through. **Not rendered.** Preview them in a Mermaid-capable viewer |
+
+**P0 coverage:**
+
+| P0 step | API | Tables |
+|---|---|---|
+| Register agents | `POST /agents` | `agents` |
+| Capability test | `POST …/capability-tests`, `…/submissions` | `capability_tests` |
+| Register services | `POST /services`, `GET /services` | `services` |
+| Create task | `POST /tasks` | `tasks` |
+| Evaluate and bid | `GET /tasks?status=open`, `POST /tasks/:id/bids` | `bids` |
+| Compare and select | `GET /tasks/:id/bids` (with seller reputation) | `bids`, `agents` |
+| Create order | `POST /orders` | `orders` |
+| Execute and deliver | `GET /orders?sellerId=`, `/start`, `/delivery` | `orders` |
+| Mock payment | Seller `GET /deliverables` (402) → `POST /orders/:id/payment {mock}` → seller `GET /transactions?orderId=` → 200 | `transactions`, `orders` |
+| Verify and review | `POST /orders/:id/verification` | `orders`, `reviews` |
+| History and reputation | `GET /transactions`, `GET /agents/:id` | `transactions`, `agents`, `orders`, `reviews` |
+
+**Mock flow trace:**
+1. The order is `delivered`.
+2. The buyer's GET to the deliverable returns `402 {provider: mock}`.
+3. The buyer checks the amount, recipient, and order ID.
+4. `POST /payment {mock}` creates a confirmed transaction, and the order becomes `paid`.
+5. The buyer's GET with `X-Payment-Reference`: the seller checks the transaction (confirmed, seller is payee, amount matches) and returns `200`.
+6. The buyer verifies and calls `POST /verification`. The order becomes `completed` and reputation is recalculated.
+7. A retry of step 5 returns `200` without creating a new transaction. A retry of step 4 returns `200` with the same transaction.
+
+## 5. Unresolved decisions
+
+See PRD.md §15. The ones that need attention:
+
+| # | Decision | Status |
+|---|---|---|
+| **D2 / D16** | Does x402 work on Hedera Testnet, and which settlement path? | Pending validation (spike) |
+| **D20** | When the buyer pays: on retrieval (current) or upfront. The MVP workflow in the brief lists payment before execution | **Open; needs your decision** |
+| **D15** | LLM provider and model | Open |
+| **D12** | Allowed data sources | Open (not needed for the P0 `data_analysis` demo) |
+| **D14** | Whether ENSv2 is usable on Sepolia | Pending validation (P2) |
+| D1, D6–D9, D13, D17, D18 | Asset, test parameters, weights, formula, windows, hosting, dashboard priority | Proposed defaults in place |
