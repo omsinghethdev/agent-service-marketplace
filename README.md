@@ -15,12 +15,21 @@ agents/          buyer-agent, seller-agent-a, seller-agent-b (empty)
 docs/            PRD, architecture, API spec, database schema (placeholders)
 ```
 
+## Database setup (one time)
+
+Requires a local PostgreSQL 13+ server (developed against 15).
+
+```bash
+createdb agent_marketplace        # development database
+createdb agent_marketplace_test   # test database (node:test)
+```
+
 ## Starting the backend
 
 ```bash
 cd apps/backend
 npm install
-cp .env.example .env   # then edit PORT / DATABASE_URL
+cp .env.example .env   # then replace USER in DATABASE_URL / TEST_DATABASE_URL
 npm run dev            # nodemon, auto-reload
 # or: npm start
 ```

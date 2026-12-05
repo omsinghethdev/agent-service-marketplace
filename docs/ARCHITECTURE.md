@@ -339,14 +339,15 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 
 ## 10. Configuration (agent environment contract)
 
-`apps/backend/.env.example` currently contains only `PORT` and `DATABASE_URL`. The other variables are planned and will be added when they are implemented.
+`apps/backend/.env.example` currently contains `PORT`, `DATABASE_URL`, and `TEST_DATABASE_URL`. The other variables are planned and will be added when they are implemented.
 
 ### 10.1 Backend
 
 | Variable | Priority | Default / example |
 |---|---|---|
 | `PORT` | Implemented | `3000` |
-| `DATABASE_URL` | P0 | `postgresql://…` |
+| `DATABASE_URL` | P0 (configured locally) | `postgresql://USER@localhost:5432/agent_marketplace` |
+| `TEST_DATABASE_URL` | P0 (configured locally) | `postgresql://USER@localhost:5432/agent_marketplace_test`. Used only by `node:test` suites; never point it at the development database |
 | `ADMIN_TOKEN` | P1 | random string |
 | `CORS_ORIGIN` | P1 | `http://localhost:3000` |
 | `PAYMENT_PROVIDER` | P0 | `mock` (or `x402`, P1) |

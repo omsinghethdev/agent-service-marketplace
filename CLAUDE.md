@@ -39,7 +39,7 @@ A hackathon **agent-to-agent service marketplace**. Independent AI agents discov
 | Historical review. **Never edit** | `docs/DOCUMENTATION_REVIEW.md` |
 
 Rules:
-- **Never silently contradict these documents.** If an implementation needs to differ, stop and tell the user. Once they approve, update the affected docs in the same change and add an entry to `DOCUMENTATION_CHANGELOG.md`.
+- **Never silently contradict these documents.** Follow the documentation maintenance rule below.
 - Keep the four docs consistent with each other: status names, field names, error codes, endpoint paths.
 - **Don't resolve open decisions on your own** (PRD.md §15). Notably:
   - **D20:** when the buyer pays (current design: on retrieval);
@@ -48,6 +48,19 @@ Rules:
   - **D12:** allowed data sources;
   - **D14:** ENSv2.
 - Use the shared enums exactly as written in API_SPEC.md §1.8. For example, order statuses include `verification_failed` (not `rejected`), and task statuses include `bidding_closed`.
+
+### Documentation maintenance rule (mandatory)
+
+The documentation is the source of truth. Apply this rule whenever an implementation decision changes the **architecture, database schema, API contract, environment configuration, or development workflow**:
+
+1. **Find the affected docs** (PRD, ARCHITECTURE, API_SPEC, DATABASE_SCHEMA, `.env.example`, README, CLAUDE.md).
+2. **Update them in the same task** as the code change, so code and docs never drift apart.
+3. **Never silently change an existing architectural decision.**
+4. **If a requirement conflicts with the docs, stop.** Explain the conflict and wait for the user's decision before making any architectural change.
+5. **Record significant decisions** in `docs/DOCUMENTATION_CHANGELOG.md` (§6, "Change log"), with the date, the decision, the reason, and the files affected.
+6. **Stay in scope:** don't rewrite unrelated documentation, and don't change the product scope.
+
+Additions that only fill a documented gap (for example a new helper file in an existing folder) don't need a changelog entry.
 
 ## 3. Technology stack
 
@@ -83,7 +96,13 @@ npm start                # node
 curl http://localhost:3000/api/v1/health
 ```
 
-There is no test framework yet (`npm test` is the npm placeholder). Ask before adding one. Verify changes by running the server and calling the endpoints.
+**Local databases:** `agent_marketplace` (`DATABASE_URL`) and `agent_marketplace_test` (`TEST_DATABASE_URL`), on local PostgreSQL 15. Tests must only ever use the test database. Never drop, reset, or modify any other database on the machine.
+
+**Decided tooling:**
+- **Migrations:** plain SQL files with a custom Node.js runner (no migration library), built in Step 2.
+- **Tests:** Node's built-in `node:test` with native `fetch` (no test library). `npm test` is still the npm placeholder until tests are added.
+
+Verify changes by running the server and calling the endpoints.
 
 ## 6. Development rules (backend)
 
@@ -153,6 +172,5 @@ There is no test framework yet (`npm test` is the npm placeholder). Ask before a
 - **Follow priority order:** finish P0 (mock payment, end to end) before P1 or P2, unless the user says otherwise.
 - **Work in small steps**, and explain the important changes. Do only what was asked. Don't build features ahead of the requested step.
 - **Before overwriting or deleting a file**, inspect it first.
-- **When an API contract or the schema changes**, update API_SPEC.md and DATABASE_SCHEMA.md in the same change, after the user approves.
 - **Git:** commit or push only when the user asks.
 - **Reporting results:** say what you verified and how, and report failures and skipped steps honestly.

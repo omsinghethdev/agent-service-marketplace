@@ -155,3 +155,14 @@ See PRD.md §15. The ones that need attention:
 | **D12** | Allowed data sources | Open (not needed for the P0 `data_analysis` demo) |
 | **D14** | Whether ENSv2 is usable on Sepolia | Pending validation (P2) |
 | D1, D6–D9, D13, D17, D18 | Asset, test parameters, weights, formula, windows, hosting, dashboard priority | Proposed defaults in place |
+
+## 6. Change log
+
+A running record of significant decisions made after docs v2, newest first. Each entry gives the date, the decision, the reason, and the files affected.
+
+| Date | Decision | Reason | Files affected |
+|---|---|---|---|
+| 2026-12-05 | **Step 0 done: local databases.** Created `agent_marketplace` and `agent_marketplace_test` on local PostgreSQL 15.19 (owner `omkumarsingh`, local logins need no password). Added the env variable **`TEST_DATABASE_URL`** for the test database | Separate test data from development data; needed for `node:test` | `apps/backend/.env.example`, `docs/ARCHITECTURE.md` §10.1, `README.md`, `CLAUDE.md` §5 (local `.env` configured, not committed) |
+| 2026-12-05 | **Migrations:** plain SQL files with a custom Node.js runner, no migration library (BACKEND_READINESS.md §3, option A). The folder layout (`migrations/`, `scripts/`) will be added to ARCHITECTURE.md in Step 2, when it is created | No new dependency; SQL maps one-to-one onto DATABASE_SCHEMA.md | `CLAUDE.md` §5 (ARCHITECTURE.md in Step 2) |
+| 2026-12-05 | **Testing:** Node's built-in `node:test` with native `fetch`; no test library | No new dependency; Node 24 has both built in | `CLAUDE.md` §5 |
+| 2026-12-05 | Adopted the **documentation maintenance rule**: any change to architecture, schema, API, env config or workflow updates the affected docs in the same task; conflicts stop work until the user decides; significant decisions are logged here | Keep code and documentation consistent during implementation | `CLAUDE.md` §2, `docs/DOCUMENTATION_CHANGELOG.md` §6 |
