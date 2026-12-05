@@ -29,9 +29,10 @@ A hackathon **agent-to-agent service marketplace**. Independent AI agents discov
 - the backend foundation (Step 1);
 - the database schema with its migration system (Step 2);
 - agent registration, auth, profiles and heartbeat (Step 3);
-- seller capability tests (Step 4).
+- seller capability tests (Step 4);
+- service management (Step 5).
 
-Services, tasks, bids, orders, payments, and reputation are not built yet. See the endpoint index in API_SPEC.md §1.9.
+Tasks, bids, orders, payments, and reputation are not built yet. See the endpoint index in API_SPEC.md §1.9.
 
 ## 2. Source of truth
 
@@ -140,6 +141,11 @@ Verify changes by running the server and calling the endpoints.
     - Then `requireAgent`, and `requireSelfAgent(param)` after `validate`.
     - Use `isSelfOrAdmin()` to decide whether to show † fields.
   - **Unique violations:** map them with `isUniqueViolation(err, '<constraint>')` from `utils/dbErrors.js`.
+  - **Money:**
+    - Validate request amounts with `moneyAmount` and `currencyCode` (`schemas/common.js`).
+    - Format responses with `formatMoney()` and compare amounts with `canonicalMoney()` (`utils/money.js`).
+    - Never convert money to floats.
+  - **Active sellers only:** use `requireActiveSeller` (after `requireAgent`) for seller actions that need a passed capability test.
 - **Validation:** every body, params, and query object goes through a `zod` schema with `validate()`. Read parsed input from `req.validated`; never assign to `req.query`. Failures return `400 VALIDATION_ERROR` with `details.issues`.
 - **Errors:**
   - Use one central error handler.

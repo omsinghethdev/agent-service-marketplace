@@ -21,6 +21,7 @@
 | Database schema (8 tables) + migration system | **Implemented** (DATABASE_SCHEMA.md) |
 | Agent registration, API-key auth, profiles, heartbeat, admin token (FR-1–FR-6) | **Implemented** |
 | Seller capability tests: generation, grading, activation (FR-9–FR-12) | **Implemented** |
+| Service management: create, list, get, update/deactivate/reactivate (FR-13–FR-14b) | **Implemented** |
 | Other marketplace APIs, agent processes | Planned, P0 |
 | `MockPaymentProvider` (simulated settlement recorded by the backend) | Planned, P0 |
 | `RealX402PaymentProvider` (x402 + Hedera Testnet) | Planned, P1. **Not validated; not integrated.** Depends on the spike in §12 |
@@ -122,7 +123,9 @@ Every requirement is tagged with its priority (**P0**, **P1**, or **P2**).
 
 ### 8.3 Services
 - FR-13 (P0): An active seller publishes services with a service type, title, description, base price, currency, and estimated delivery time.
-- FR-14 (P0): Services can be listed and filtered.
+- FR-14 (P0): Services can be listed and filtered. **By default only active services are listed** (`isActive=true`); inactive ones are listed only on request.
+- FR-14a (P0): An active seller can update its own services' title, description, base price, and estimated delivery time. A service's type and currency can't be changed; a different type or currency means creating a new service.
+- FR-14b (P0): An active seller can deactivate (and reactivate) its own services. Services are never deleted. Deactivated services are hidden from the default listing but stay readable by ID.
 
 ### 8.4 Tasks and bidding
 - FR-15 (P0): The buyer agent reads task briefs from its `tasks.json` file, uses the LLM to turn each one into a structured task (§7), and creates it. Each task has a service type, description, input specification, maximum budget, `biddingDeadline`, `awardDeadline` (optional; defaults to `biddingDeadline + TASK_AWARD_WINDOW_SECONDS`), and `deliveryDeadline`, with `biddingDeadline < awardDeadline < deliveryDeadline`.

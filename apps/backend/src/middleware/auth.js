@@ -65,6 +65,17 @@ export function requireAgent(req, _res, next) {
   next();
 }
 
+// Must run after `requireAgent`. Sellers must be `active` (passed the
+// capability test) to publish or manage services, and later to bid.
+export function requireActiveSeller(req, _res, next) {
+  const { agent } = req.auth;
+  if (agent.role !== 'seller') throw new AppError('FORBIDDEN', 'Only sellers can perform this action');
+  if (agent.status !== 'active') {
+    throw new AppError('AGENT_NOT_ACTIVE', 'The seller must pass the capability test before performing this action');
+  }
+  next();
+}
+
 // Must run after `requireAgent` and `validate({ params })`.
 export function requireSelfAgent(paramName) {
   return (req, _res, next) => {

@@ -14,6 +14,22 @@ export const SERVICE_TYPES = [
 
 export const uuidParam = z.uuid();
 
+// Money in requests (API_SPEC.md §1.1): a decimal string that fits NUMERIC(20,8), greater than 0.
+export const moneyAmount = z
+  .string()
+  .trim()
+  .regex(/^\d{1,12}(\.\d{1,8})?$/, 'must be a decimal string with up to 12 integer digits and 8 decimal places')
+  .refine((value) => /[1-9]/.test(value), 'must be greater than 0');
+
+// Currency code (asset still open, PRD.md D1): 2–10 upper-case letters or digits.
+export const currencyCode = z
+  .string()
+  .trim()
+  .regex(/^[A-Z0-9]{2,10}$/, 'must be 2–10 upper-case letters or digits, such as HBAR');
+
+// "true" / "false" query flags.
+export const booleanQueryFlag = z.enum(['true', 'false']).transform((value) => value === 'true');
+
 // Pagination and sorting (API_SPEC.md §1.4). `sortFields` maps API field
 // names to SQL expressions; only these can be sorted on.
 export function listQuery(shape, sortFields) {

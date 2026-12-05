@@ -1,7 +1,7 @@
 # API Specification: Agent Service Marketplace
 
 > **Document status:** Draft v2 for hackathon MVP. Status legend and P0/P1/P2 priorities as defined in [PRD.md](PRD.md).
-> **Implemented:** `GET /api/v1/health`, the agent endpoints #2–#5, and the capability-test endpoints #6–#7 (§1.9). Every other endpoint is Planned and does not exist yet. Real x402/Hedera payment is **pending validation** (PRD.md §12). P0 uses `MockPaymentProvider`.
+> **Implemented:** `GET /api/v1/health`, the agent endpoints #2–#5, the capability-test endpoints #6–#7, and the service endpoints #11–#13a (§1.9). Every other endpoint is Planned and does not exist yet. Real x402/Hedera payment is **pending validation** (PRD.md §12). P0 uses `MockPaymentProvider`.
 
 ## 1. Conventions
 
@@ -13,7 +13,7 @@
 | Format | JSON (`Content-Type: application/json`) |
 | Field naming | `camelCase` in JSON; `snake_case` in the database |
 | IDs | UUID v4 strings |
-| Money | Decimal **strings** (for example `"7.50"`) plus `currency` |
+| Money | Decimal **strings** (for example `"7.50"`) plus `currency`. **Requests:** a string of digits with up to 12 integer digits and up to 8 decimal places, greater than zero (`"5"`, `"5.00"`, `"0.125"`); JSON numbers are rejected. **Responses:** at least 2 and at most 8 decimal places, with trailing zeros beyond 2 removed (`"5.00"`, `"7.125"`) |
 | Timestamps | ISO 8601 UTC strings |
 | Validation | `zod` on body, params, and query |
 
@@ -144,9 +144,10 @@ Agents retry after network errors, so every state-changing endpoint is safe to r
 | 8 | `POST /agents/:agentId/identity/verify` | P2 |
 | 9 | `PATCH /agents/:agentId/status` (admin) | P2 |
 | 10 | `POST /agents/:agentId/api-key/rotate` | P2 |
-| 11 | `POST /services` | P0 |
-| 12 | `GET /services` | P0 |
-| 13 | `GET /services/:serviceId` | P1 |
+| 11 | `POST /services` | **Implemented** (P0) |
+| 12 | `GET /services` | **Implemented** (P0) |
+| 13 | `GET /services/:serviceId` | **Implemented** (P1, delivered early) |
+| 13a | `PATCH /services/:serviceId` | **Implemented** (P0, added in Step 5: update, deactivate, reactivate) |
 | 14 | `POST /tasks` | P0 |
 | 15 | `GET /tasks` | P0 |
 | 16 | `GET /tasks/:taskId` | P0 |
@@ -167,7 +168,7 @@ Agents retry after network errors, so every state-changing endpoint is safe to r
 | 31 | `GET /transactions` | P0 |
 | 32 | `GET /transactions/:transactionId` | P0 |
 
-P0 = 21 planned endpoints plus the implemented health endpoint. The former `GET /agents/:id/reputation` has been folded into the Agent resource (`reputation`). The former `GET …/capability-test` has been replaced by `POST` endpoints.
+P0 = 22 endpoints (21 originally planned, plus `PATCH /services/:serviceId` added in Step 5) plus the implemented health endpoint. The former `GET /agents/:id/reputation` has been folded into the Agent resource (`reputation`). The former `GET …/capability-test` has been replaced by `POST` endpoints.
 
 ---
 
@@ -430,20 +431,46 @@ The expected answer is never returned.
 
 ## 6. Services
 
-### `POST /api/v1/services`: P0
+### `POST /api/v1/services`: **Implemented**
 - **Auth:** Agent (seller, `active`).
 - **Request:** `{ "serviceType": "data_analysis", "title": "…", "description": "…", "basePrice": "5.00", "currency": "HBAR", "estDeliverySeconds": 120 }`
+- **Field rules:**
+  - `serviceType`: one of the five service types (§1.8).
+  - `title`: 1–150 characters, trimmed.
+  - `description`: optional, `null`, or at most 5000 characters.
+  - `basePrice`: money string (§1.1).
+  - `currency`: 2–10 upper-case letters or digits (the asset itself is still open, PRD.md D1).
+  - `estDeliverySeconds`: integer from 1 to 2147483647.
+  - Unknown fields are rejected.
+  - New services are created with `isActive: true`.
 - **Response `201`:** `{ "data": <Service> }`
-- **Status codes:** `201`, `400`, `401`, `403 AGENT_NOT_ACTIVE`.
+- **Status codes:** `201`, `400`, `401`, `403` (`FORBIDDEN` for buyers and the admin token, `AGENT_NOT_ACTIVE` for sellers that aren't `active`, `AGENT_SUSPENDED`).
 
-### `GET /api/v1/services`: P0
+### `GET /api/v1/services`: **Implemented**
 - **Auth:** Public.
 - **Query:** `serviceType`, `sellerId`, `isActive`, `limit`, `offset`, `sort` (`createdAt`, `basePrice`).
+  - **`isActive` defaults to `true`** when omitted, so only active services are listed. Pass `isActive=false` to list inactive services. Accepted values are `true` and `false`.
+  - A seller lists its own services with `sellerId=<its id>`.
 - **Response `200`:** a list of `<Service>`.
+- **Status codes:** `200`, `400`, `401` (invalid credentials sent).
 
-### `GET /api/v1/services/:serviceId`: P1
+### `GET /api/v1/services/:serviceId`: **Implemented**
 - **Auth:** Public.
-- **Status codes:** `200`, `404`.
+- **Response `200`:** `{ "data": <Service> }`. Inactive services are returned too.
+- **Status codes:** `200`, `400` (malformed ID), `404`.
+
+### `PATCH /api/v1/services/:serviceId`: **Implemented** (added in Step 5)
+- **Purpose:** update, deactivate, or reactivate one of the caller's own services (PRD.md FR-14a, FR-14b).
+- **Auth:** Agent: the **seller that owns the service**, with status `active`.
+- **Request (all optional, at least one):** `{ "title", "description", "basePrice", "estDeliverySeconds", "isActive" }`.
+  - The field rules are the same as for `POST`. `description: null` clears it.
+  - **Deactivate:** `{ "isActive": false }`. **Reactivate:** `{ "isActive": true }`. There is no delete.
+  - **`serviceType` and `currency` are immutable.** Sending them, or any other unknown field, returns `400 VALIDATION_ERROR` (issue code `unrecognized_keys`).
+- **Rules:**
+  - The row is locked during the update (`SELECT … FOR UPDATE`).
+  - `updatedAt` changes only if a value actually changes; sending the current values returns `200` unchanged (safe retry).
+- **Response `200`:** `{ "data": <Service> }`
+- **Status codes:** `200`, `400`, `401`, `403` (`FORBIDDEN`: another seller's service, a buyer, or the admin token; `AGENT_NOT_ACTIVE`; `AGENT_SUSPENDED`), `404`.
 
 ---
 
