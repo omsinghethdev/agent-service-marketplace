@@ -39,3 +39,8 @@ body{background-color:#f4f3eb;background-image:radial-gradient(#71836d22 .65px,t
 @media(prefers-reduced-motion:reduce){[data-reveal]{opacity:1;transform:none;transition:none}.voxel-mosaic{opacity:.42}}
 .hero-copy h1{margin-left:-8px}
 @media(max-width:700px){.hero-copy h1{margin-left:-5px}}
+.hero-art{background:linear-gradient(90deg,#f4f3eb 0%,#f4f3eb 18%,rgb(244 243 235 / .9) 26%,rgb(244 243 235 / 0) 39%),#182220}
+@media(max-width:700px){.hero-art{background:linear-gradient(90deg,#f4f3eb 0%,#f4f3eb 10%,rgb(244 243 235 / .92) 20%,rgb(244 243 235 / 0) 36%),#182220}}
+.hero-copy{left:-10px}
+.hero-copy p{max-width:190px;line-height:1.5}
+@media(max-width:700px){.hero-copy{left:-5px}.hero-copy p{max-width:175px}}
