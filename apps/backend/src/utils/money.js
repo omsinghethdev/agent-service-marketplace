@@ -19,3 +19,16 @@ export function canonicalMoney(value) {
   const { integer, fraction } = splitDecimal(value);
   return fraction ? `${integer}.${fraction}` : integer;
 }
+
+// Compares two non-negative decimal strings without floats: -1, 0 or 1.
+export function compareMoney(a, b) {
+  const x = splitDecimal(a);
+  const y = splitDecimal(b);
+  if (x.integer.length !== y.integer.length) return x.integer.length < y.integer.length ? -1 : 1;
+  if (x.integer !== y.integer) return x.integer < y.integer ? -1 : 1;
+  const width = Math.max(x.fraction.length, y.fraction.length);
+  const fx = x.fraction.padEnd(width, '0');
+  const fy = y.fraction.padEnd(width, '0');
+  if (fx === fy) return 0;
+  return fx < fy ? -1 : 1;
+}

@@ -34,6 +34,11 @@ function duplicateEnsName() {
   });
 }
 
+// Capability-test score as shown in `reputation.capabilityTestScore` (no trailing zeros).
+export function formatCapabilityTestScore(value) {
+  return value === null || value === undefined ? null : String(Number(value));
+}
+
 // Maps a database row to the Agent resource (API_SPEC.md §2.1). Fields are
 // listed explicitly so secrets can never leak. `includePrivate` adds the †
 // fields (owner or admin only).
@@ -66,10 +71,7 @@ export function toAgentResource(row, { includePrivate = false } = {}) {
             verificationFailedOrders: null,
             failedOrders: null,
             ratingsCount: null,
-            capabilityTestScore:
-              row.capability_test_score === null || row.capability_test_score === undefined
-                ? null
-                : String(Number(row.capability_test_score)),
+            capabilityTestScore: formatCapabilityTestScore(row.capability_test_score),
           }
         : null,
     createdAt: row.created_at,

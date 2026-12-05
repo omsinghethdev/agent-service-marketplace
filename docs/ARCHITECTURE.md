@@ -114,8 +114,12 @@ Internal layering follows the existing folders: `routes/` → `controllers/` →
 | `src/services/capabilityTests.service.js` (Step 4) | Issuing (agent row lock, one open test, hourly limit) and grading (test row lock, single submission, seller activation in the same transaction). `expected_result` and the seed never leave this module |
 | `src/routes/capabilityTests.routes.js` (Step 4) | Mounted under `/agents/:agentId/capability-tests` (self-only seller routes) |
 | `src/services/services.service.js`, `routes/services.routes.js` (Step 5) | Service catalog: create, list (`isActive` defaults to `true`), get by ID, owner-only `PATCH` (row lock; no-op changes leave `updated_at` alone) |
-| `src/utils/money.js`, `schemas/common.js` money helpers (Step 5) | `moneyAmount` / `currencyCode` request schemas; `formatMoney()` (responses: 2–8 decimals) and `canonicalMoney()` (equality). Money is handled as strings, never floats |
-| `requireActiveSeller` in `middleware/auth.js` (Step 5) | Buyers and the admin token → `403 FORBIDDEN`; sellers that aren't `active` → `403 AGENT_NOT_ACTIVE`. Reused later for bidding |
+| `src/utils/money.js`, `schemas/common.js` money helpers (Step 5) | `moneyAmount` / `currencyCode` request schemas; `formatMoney()` (responses: 2–8 decimals) `canonicalMoney()` (equality) and `compareMoney()` (ordering, Step 6). Money is handled as strings, never floats |
+| `requireActiveSeller` in `middleware/auth.js` (Step 5) | Buyers and the admin token → `403 FORBIDDEN`; sellers that aren't `active` → `403 AGENT_NOT_ACTIVE`. Reused for bidding |
+| `src/services/tasks.service.js`, `routes/tasks.routes.js` (Step 6) | Tasks: create (deadline rule, `clientReference` retries checked before deadlines), list, get. `applyTaskTransitions()` runs the guarded `open → bidding_closed` and `bidding_closed → expired` (+ pending bids → `rejected`) updates, for one task on access or for all tasks in the sweep. State changes are logged (NFR-9) |
+| `src/services/bids.service.js` (Step 6) | Bids: submit under a task row lock (`SELECT … FOR UPDATE`), with the documented check order and safe retries; list with per-caller visibility and the `seller` comparison block. Awarding is `POST /orders` (Step 7) |
+| `src/services/timeSweep.js` (Step 6) | In-process sweep (`setInterval`, `TIME_SWEEP_INTERVAL_SECONDS`), started by `server.js` only (never in tests), never overlapping, stopped on shutdown. Covers task transitions; order transitions come with Step 7 |
+| `requireAuth`, `requireBuyer` in `middleware/auth.js` (Step 6) | Any valid credentials (agent or admin); buyer-only actions (sellers and the admin token → `403 FORBIDDEN`) |
 | `migrations/` | Numbered plain-SQL migrations (`001_initial_schema.sql` = DATABASE_SCHEMA.md §3/§6) |
 | `scripts/migrate.js`, `scripts/reset.js`, `scripts/lib/` | CLI for `db:migrate`, `db:status`, `db:reset`. `lib/migrator.js` is the runner (checksums, advisory lock, one transaction per file); `lib/target.js` switches to the test database with `--test` (DATABASE_SCHEMA.md §7) |
 | `test/` | `node:test` + `fetch` suites, run one file at a time (`--test-concurrency=1`) because some reset the test schema. `test/helpers/testEnv.js` must be imported first: it points `DATABASE_URL` at `TEST_DATABASE_URL` and refuses databases whose name doesn't end in `_test`. `test/helpers/db.js` provides `resetTestDatabase()` and `inRollback()` |
@@ -365,9 +369,11 @@ There is no external scheduler. The backend applies time-based transitions in tw
 
 Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so running both is safe.
 
+**Implemented (Step 6):** the two task transitions, both on access (`GET /tasks`, `GET /tasks/:id`, `POST /tasks/:id/bids`, `GET /tasks/:id/bids`) and in the sweep. The order transitions and transaction re-checks are added with Steps 7–8.
+
 ## 10. Configuration (agent environment contract)
 
-`apps/backend/.env.example` currently contains `NODE_ENV`, `PORT`, `DATABASE_URL`, `TEST_DATABASE_URL`, and `CORS_ORIGIN`. These are validated at startup by `src/config/env.js`. The other variables are planned and will be added when they are implemented.
+`apps/backend/.env.example` currently contains `NODE_ENV`, `PORT`, `DATABASE_URL`, `TEST_DATABASE_URL`, `CORS_ORIGIN`, `ADMIN_TOKEN` (commented out), `CAPABILITY_TEST_PASS_THRESHOLD`, `CAPABILITY_TEST_MAX_PER_HOUR`, `TASK_AWARD_WINDOW_SECONDS`, and `TIME_SWEEP_INTERVAL_SECONDS`. These are validated at startup by `src/config/env.js`. The other variables are planned and will be added when they are implemented.
 
 ### 10.1 Backend
 
@@ -380,11 +386,11 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 | `ADMIN_TOKEN` | Implemented (optional) | At least 32 random characters; admin access is disabled when unset |
 | `CORS_ORIGIN` | Implemented | `http://localhost:3000` (default). Comma-separated exact origins; `*` is rejected |
 | `PAYMENT_PROVIDER` | P0 | `mock` (or `x402`, P1) |
-| `TASK_AWARD_WINDOW_SECONDS` | P0 | `300` |
+| `TASK_AWARD_WINDOW_SECONDS` | Implemented | `300` (integer, 1–86400) |
 | `ORDER_DELIVERY_GRACE_SECONDS` | P0 | `120` |
 | `ORDER_PAYMENT_WINDOW_SECONDS` | P0 | `600` |
 | `ORDER_VERIFICATION_WINDOW_SECONDS` | P0 | `600` |
-| `TIME_SWEEP_INTERVAL_SECONDS` | P0 | `10` |
+| `TIME_SWEEP_INTERVAL_SECONDS` | Implemented | `10` (integer, 1–3600) |
 | `CAPABILITY_TEST_PASS_THRESHOLD` | Implemented | `0.8` (0 < x ≤ 1, at most 3 decimals; copied into each test when issued) |
 | `CAPABILITY_TEST_MAX_PER_HOUR` | Implemented | `3` (integer, 1–100) |
 | `HEDERA_NETWORK` / `HEDERA_MIRROR_NODE_URL` | P1 | `testnet` / public testnet Mirror Node URL |

@@ -2,10 +2,12 @@ import http from 'node:http';
 import { env } from './config/env.js';
 import { createApp } from './app.js';
 import { checkDatabaseConnection, closePool, describeDatabaseTarget } from './config/db.js';
+import { startTimeSweep } from './services/timeSweep.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 const server = http.createServer(createApp());
+let stopTimeSweep = () => {};
 
 server.on('error', (err) => {
   console.error(`Failed to start HTTP server: ${err.code ?? ''} ${err.message}`.trim());
@@ -22,6 +24,10 @@ server.listen(env.PORT, () => {
     .catch((err) =>
       console.warn(`Database check failed for ${describeDatabaseTarget()}: ${err.code ?? ''} ${err.message}`),
     );
+
+  // Time-based transitions (ARCHITECTURE.md §9). Also applied on access.
+  stopTimeSweep = startTimeSweep({ intervalSeconds: env.TIME_SWEEP_INTERVAL_SECONDS });
+  console.log(`Time sweep running every ${env.TIME_SWEEP_INTERVAL_SECONDS} s`);
 });
 
 let shuttingDown = false;
@@ -39,6 +45,8 @@ async function shutdown(signal) {
     process.exit(1);
   }, SHUTDOWN_TIMEOUT_MS);
   forceExit.unref();
+
+  stopTimeSweep();
 
   try {
     // Stop accepting new connections and wait for in-flight requests.

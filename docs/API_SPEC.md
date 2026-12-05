@@ -1,7 +1,7 @@
 # API Specification: Agent Service Marketplace
 
 > **Document status:** Draft v2 for hackathon MVP. Status legend and P0/P1/P2 priorities as defined in [PRD.md](PRD.md).
-> **Implemented:** `GET /api/v1/health`, the agent endpoints #2–#5, the capability-test endpoints #6–#7, and the service endpoints #11–#13a (§1.9). Every other endpoint is Planned and does not exist yet. Real x402/Hedera payment is **pending validation** (PRD.md §12). P0 uses `MockPaymentProvider`.
+> **Implemented:** `GET /api/v1/health`, the agent endpoints #2–#5, the capability-test endpoints #6–#7, the service endpoints #11–#13a, and the task and bid endpoints #14–#16, #18–#19 (§1.9). Every other endpoint is Planned and does not exist yet. Real x402/Hedera payment is **pending validation** (PRD.md §12). P0 uses `MockPaymentProvider`.
 
 ## 1. Conventions
 
@@ -148,12 +148,12 @@ Agents retry after network errors, so every state-changing endpoint is safe to r
 | 12 | `GET /services` | **Implemented** (P0) |
 | 13 | `GET /services/:serviceId` | **Implemented** (P1, delivered early) |
 | 13a | `PATCH /services/:serviceId` | **Implemented** (P0, added in Step 5: update, deactivate, reactivate) |
-| 14 | `POST /tasks` | P0 |
-| 15 | `GET /tasks` | P0 |
-| 16 | `GET /tasks/:taskId` | P0 |
+| 14 | `POST /tasks` | **Implemented** (P0) |
+| 15 | `GET /tasks` | **Implemented** (P0) |
+| 16 | `GET /tasks/:taskId` | **Implemented** (P0) |
 | 17 | `POST /tasks/:taskId/cancel` | P2 |
-| 18 | `POST /tasks/:taskId/bids` | P0 |
-| 19 | `GET /tasks/:taskId/bids` | P0 |
+| 18 | `POST /tasks/:taskId/bids` | **Implemented** (P0) |
+| 19 | `GET /tasks/:taskId/bids` | **Implemented** (P0) |
 | 20 | `GET /bids/:bidId` | P2 |
 | 21 | `POST /bids/:bidId/withdraw` | P2 |
 | 22 | `POST /orders` | P0 |
@@ -266,6 +266,8 @@ The expected answer is never returned.
   "createdAt": "…", "updatedAt": "…"
 }
 ```
+- `bidCount` counts the task's bids that aren't `withdrawn`. It is public, including while the task is `open` (PRD.md FR-19).
+- `inputSpec` is `{}` when the buyer didn't send one.
 
 ### 2.5 Bid
 ```json
@@ -278,6 +280,8 @@ The expected answer is never returned.
 }
 ```
 `seller` is included for the task's buyer and for admins, so the buyer can score bids.
+- `serviceId` is `null` when the bid doesn't reference a service.
+- **Current implementation:** `seller.reputation` holds exactly `score` (the cached `agents.reputation_score`) and `capabilityTestScore` (latest passed test), formatted as in the Agent resource (§2.1), for example `"1"`.
 
 ### 2.6 Order
 ```json
@@ -476,8 +480,8 @@ The expected answer is never returned.
 
 ## 7. Tasks
 
-### `POST /api/v1/tasks`: P0
-- **Auth:** Agent (buyer, `active`).
+### `POST /api/v1/tasks`: **Implemented**
+- **Auth:** Agent (buyer, `active`). Sellers and the admin token get `403 FORBIDDEN`; suspended buyers `403 AGENT_SUSPENDED`.
 - **Request:**
 ```json
 {
@@ -496,17 +500,27 @@ The expected answer is never returned.
   - `clientReference` is optional. It must be unique for the buyer and makes retries safe.
   - `awardDeadline` is optional and defaults to `biddingDeadline + TASK_AWARD_WINDOW_SECONDS`.
   - The deadlines must satisfy `now < biddingDeadline < awardDeadline < deliveryDeadline`, otherwise `400 DEADLINE_INVALID`.
+- **Field rules:**
+  - `clientReference`: optional, 1–100 characters, trimmed.
+  - `serviceType`: one of the five service types (§1.8).
+  - `title`: 1–150 characters, trimmed. `description`: optional, `null`, or at most 5000 characters.
+  - `inputSpec`: optional JSON object (default `{}`). Other keys are kept as sent; the documented keys are type-checked when present: `sources` (at most 50 `http`/`https` URLs), `outputFormat` (1–50 characters), `requiredFields` (at most 100 strings of 1–100 characters).
+  - `maxBudget`: money string (§1.1). `currency`: 2–10 upper-case letters or digits.
+  - Deadlines: ISO 8601 timestamps **with** a time zone (`Z` or `±hh:mm`); compared to the millisecond.
+  - Unknown fields are rejected.
+- **Safe retry (§1.7):** an existing `clientReference` for the same buyer is checked **before** the deadline rule, so a retry still returns `200` after `biddingDeadline` has passed. "Same payload" means every field is equal after normalisation (equal amounts such as `"10"` and `"10.00"`, the same `inputSpec` in any key order, and the same resolved `awardDeadline`). Concurrent requests with the same `clientReference` create one task.
 - **Response `201`:** `{ "data": <Task> }` (`status: "open"`). Returns `200` on a safe retry.
 - **Status codes:** `200`, `201`, `400`, `401`, `403`, `409 DUPLICATE_RESOURCE`.
 
-### `GET /api/v1/tasks`: P0
+### `GET /api/v1/tasks`: **Implemented**
 - **Auth:** Public.
-- **Query:** `status`, `serviceType`, `buyerId`, `limit`, `offset`, `sort` (`createdAt`, `biddingDeadline`).
+- **Query:** `status`, `serviceType`, `buyerId`, `limit`, `offset`, `sort` (`createdAt`, `biddingDeadline`). All statuses are listed when `status` is omitted; sellers discover work with `status=open`.
 - **Response `200`:** a list of `<Task>`. Time-based transitions are applied before the read (ARCHITECTURE.md §9).
+- **Status codes:** `200`, `400`, `401` (invalid credentials sent).
 
-### `GET /api/v1/tasks/:taskId`: P0
-- **Auth:** Public.
-- **Status codes:** `200`, `404`.
+### `GET /api/v1/tasks/:taskId`: **Implemented**
+- **Auth:** Public. Time-based transitions for the task are applied before the read.
+- **Status codes:** `200`, `400` (malformed ID), `404`.
 
 ### `POST /api/v1/tasks/:taskId/cancel`: P2
 - **Auth:** Agent (the task's buyer).
@@ -517,25 +531,39 @@ The expected answer is never returned.
 
 ## 8. Bids
 
-### `POST /api/v1/tasks/:taskId/bids`: P0
-- **Auth:** Agent (seller, `active`).
+### `POST /api/v1/tasks/:taskId/bids`: **Implemented**
+- **Auth:** Agent (seller, `active`). Buyers and the admin token get `403 FORBIDDEN`; sellers that aren't `active` get `403 AGENT_NOT_ACTIVE`; suspended sellers `403 AGENT_SUSPENDED`.
 - **Request:** `{ "serviceId": "uuid", "price": "7.50", "currency": "HBAR", "estDeliverySeconds": 90, "message": "…" }`
 - **Rules:**
   - The task must be `open` (before `biddingDeadline`); otherwise `409 BIDDING_CLOSED`.
   - `price ≤ maxBudget`; otherwise `400 BID_EXCEEDS_BUDGET`.
   - The currency must match the task's.
   - One non-withdrawn bid per seller per task.
-- **Response `201`:** `{ "data": <Bid> }` (`status: "pending"`). Returns `200` on a safe retry.
+- **Field rules:**
+  - `serviceId`: optional or `null`. When sent, it must be **the bidding seller's own active service with the task's `serviceType` and `currency`**; otherwise `400 VALIDATION_ERROR` with one issue on path `serviceId` (code `invalid_service`). An unknown service and another seller's service give the same message.
+  - `price`: money string (§1.1). `currency`: 2–10 upper-case letters or digits. `estDeliverySeconds`: integer from 1 to 2147483647. `message`: optional, `null`, or at most 2000 characters.
+  - Unknown fields are rejected.
+- **Order of checks** (after authentication and validation):
+  1. Task exists (`404`).
+  2. The seller already has a live bid on the task: same payload → `200` with that bid (even after bidding has closed); different payload → `409 DUPLICATE_RESOURCE`.
+  3. The task is `open` and `now < biddingDeadline` → otherwise `409 BIDDING_CLOSED` (`details.taskStatus`, `details.biddingDeadline`).
+  4. Currency → `400 CURRENCY_MISMATCH` (`details.taskCurrency`).
+  5. Budget → `400 BID_EXCEEDS_BUDGET` (`details.maxBudget`). A price equal to `maxBudget` is accepted.
+  6. `serviceId` (see above).
+- **Concurrency:** the task row is locked (`SELECT … FOR UPDATE`) while the bid is checked and inserted, so a seller's parallel retries create one bid, and no bid is accepted after `biddingDeadline`. Due transitions are applied before the lock and persist even when the bid is refused.
+- **Response `201`:** `{ "data": <Bid> }` (`status: "pending"`, without the `seller` block). Returns `200` on a safe retry.
 - **Status codes:** `200`, `201`, `400`, `401`, `403`, `404`, `409`.
 
-### `GET /api/v1/tasks/:taskId/bids`: P0
-- **Auth:**
+### `GET /api/v1/tasks/:taskId/bids`: **Implemented**
+- **Auth:** any valid credentials (anonymous → `401`).
   - **The task's buyer:** all bids, but **only once the task is `bidding_closed` or later**. Before that, `409 BIDDING_STILL_OPEN`; the buyer sees only `bidCount` on the task.
   - **A seller:** only its own bids, at any time.
   - **Admin:** all bids, at any time.
-- **Query:** `status`, `sort` (`createdAt`, `price`, `estDeliverySeconds`).
-- **Response `200`:** a list of `<Bid>` (with `seller` for the buyer and admin).
-- **Status codes:** `200`, `401`, `404`, `409`.
+  - **Any other buyer:** `403 FORBIDDEN` (approved in Step 6).
+- **Query:** `status`, `limit`, `offset`, `sort` (`createdAt`, `price`, `estDeliverySeconds`; default `-createdAt`, §1.4).
+- **Response `200`:** a list of `<Bid>` (with `seller` for the buyer and admin). Time-based transitions for the task are applied first, so after expiry the buyer sees the bids as `rejected`.
+- **Status codes:** `200`, `400`, `401`, `403`, `404`, `409`.
+- **Awarding** a bid is `POST /orders` (§9, Step 7); Step 6 doesn't provide it.
 
 ### `GET /api/v1/bids/:bidId`: P2
 - **Auth:** the bidding seller, the task's buyer (once bidding is closed), or Admin.

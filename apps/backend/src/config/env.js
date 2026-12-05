@@ -59,6 +59,9 @@ const envSchema = z.object({
     .refine((value) => Math.abs(value * 1000 - Math.round(value * 1000)) < 1e-9, 'must have at most 3 decimal places')
     .default(0.8),
   CAPABILITY_TEST_MAX_PER_HOUR: z.coerce.number().int().min(1).max(100).default(3),
+  // Tasks (PRD.md FR-15, D9) and time-based transitions (ARCHITECTURE.md §9, D11).
+  TASK_AWARD_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86400).default(300),
+  TIME_SWEEP_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(3600).default(10),
 });
 
 export class EnvValidationError extends Error {

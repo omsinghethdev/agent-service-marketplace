@@ -74,6 +74,21 @@ test('capability test settings default to 0.8 and 3, and are validated', () => {
   }
 });
 
+test('task award window and sweep interval default to 300 and 10, and are validated', () => {
+  const defaults = loadEnv({ DATABASE_URL: VALID_DB });
+  assert.equal(defaults.TASK_AWARD_WINDOW_SECONDS, 300);
+  assert.equal(defaults.TIME_SWEEP_INTERVAL_SECONDS, 10);
+
+  const custom = loadEnv({ DATABASE_URL: VALID_DB, TASK_AWARD_WINDOW_SECONDS: '60', TIME_SWEEP_INTERVAL_SECONDS: '5' });
+  assert.equal(custom.TASK_AWARD_WINDOW_SECONDS, 60);
+  assert.equal(custom.TIME_SWEEP_INTERVAL_SECONDS, 5);
+
+  for (const value of ['0', '1.5', '-1', 'abc']) {
+    assert.throws(() => loadEnv({ DATABASE_URL: VALID_DB, TASK_AWARD_WINDOW_SECONDS: value }), /TASK_AWARD_WINDOW_SECONDS/, value);
+    assert.throws(() => loadEnv({ DATABASE_URL: VALID_DB, TIME_SWEEP_INTERVAL_SECONDS: value }), /TIME_SWEEP_INTERVAL_SECONDS/, value);
+  }
+});
+
 test('PORT is coerced to an integer', () => {
   assert.equal(loadEnv({ DATABASE_URL: VALID_DB, PORT: '4000' }).PORT, 4000);
   assert.throws(() => loadEnv({ DATABASE_URL: VALID_DB, PORT: 'abc' }), /PORT/);

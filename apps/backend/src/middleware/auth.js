@@ -65,6 +65,19 @@ export function requireAgent(req, _res, next) {
   next();
 }
 
+// Must run after `authenticate`. Any valid credentials: an agent or the admin token.
+export function requireAuth(req, _res, next) {
+  if (!req.auth) throw unauthorized('Authentication required');
+  next();
+}
+
+// Must run after `requireAgent`. Buyers are `active` from registration;
+// suspended buyers are already stopped by `authenticate` on writes.
+export function requireBuyer(req, _res, next) {
+  if (req.auth.agent.role !== 'buyer') throw new AppError('FORBIDDEN', 'Only buyers can perform this action');
+  next();
+}
+
 // Must run after `requireAgent`. Sellers must be `active` (passed the
 // capability test) to publish or manage services, and later to bid.
 export function requireActiveSeller(req, _res, next) {

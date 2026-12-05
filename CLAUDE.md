@@ -30,9 +30,10 @@ A hackathon **agent-to-agent service marketplace**. Independent AI agents discov
 - the database schema with its migration system (Step 2);
 - agent registration, auth, profiles and heartbeat (Step 3);
 - seller capability tests (Step 4);
-- service management (Step 5).
+- service management (Step 5);
+- tasks and bidding, with the task time sweep (Step 6). Accepting a bid (`POST /orders`) is Step 7.
 
-Tasks, bids, orders, payments, and reputation are not built yet. See the endpoint index in API_SPEC.md §1.9.
+Orders, payments, and reputation are not built yet. See the endpoint index in API_SPEC.md §1.9.
 
 ## 2. Source of truth
 
@@ -143,9 +144,10 @@ Verify changes by running the server and calling the endpoints.
   - **Unique violations:** map them with `isUniqueViolation(err, '<constraint>')` from `utils/dbErrors.js`.
   - **Money:**
     - Validate request amounts with `moneyAmount` and `currencyCode` (`schemas/common.js`).
-    - Format responses with `formatMoney()` and compare amounts with `canonicalMoney()` (`utils/money.js`).
+    - Format responses with `formatMoney()` and compare amounts with `canonicalMoney()` (equality) and `compareMoney()` (ordering) (`utils/money.js`).
     - Never convert money to floats.
-  - **Active sellers only:** use `requireActiveSeller` (after `requireAgent`) for seller actions that need a passed capability test.
+  - **Active sellers only:** use `requireActiveSeller` (after `requireAgent`) for seller actions that need a passed capability test. Use `requireBuyer` for buyer-only actions and `requireAuth` where any credentials (agent or admin) are needed.
+  - **Task transitions:** call `applyTaskTransitions()` (`services/tasks.service.js`) before reading or changing a task.
 - **Validation:** every body, params, and query object goes through a `zod` schema with `validate()`. Read parsed input from `req.validated`; never assign to `req.query`. Failures return `400 VALIDATION_ERROR` with `details.issues`.
 - **Errors:**
   - Use one central error handler.

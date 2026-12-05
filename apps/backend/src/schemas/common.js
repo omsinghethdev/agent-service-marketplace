@@ -12,6 +12,9 @@ export const SERVICE_TYPES = [
   'report_generation',
 ];
 
+export const TASK_STATUSES = ['open', 'bidding_closed', 'awarded', 'expired', 'cancelled'];
+export const BID_STATUSES = ['pending', 'accepted', 'rejected', 'withdrawn'];
+
 export const uuidParam = z.uuid();
 
 // Money in requests (API_SPEC.md §1.1): a decimal string that fits NUMERIC(20,8), greater than 0.

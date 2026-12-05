@@ -22,6 +22,7 @@
 | Agent registration, API-key auth, profiles, heartbeat, admin token (FR-1–FR-6) | **Implemented** |
 | Seller capability tests: generation, grading, activation (FR-9–FR-12) | **Implemented** |
 | Service management: create, list, get, update/deactivate/reactivate (FR-13–FR-14b) | **Implemented** |
+| Tasks and bidding: create, list, get, sealed bids, buyer bid comparison, `open → bidding_closed → expired` (FR-15 backend part, FR-17–FR-19, FR-21) | **Implemented**. Accepting a bid (FR-20, FR-24) comes with orders (Step 7) |
 | Other marketplace APIs, agent processes | Planned, P0 |
 | `MockPaymentProvider` (simulated settlement recorded by the backend) | Planned, P0 |
 | `RealX402PaymentProvider` (x402 + Hedera Testnet) | Planned, P1. **Not validated; not integrated.** Depends on the spike in §12 |
