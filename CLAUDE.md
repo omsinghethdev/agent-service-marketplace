@@ -50,11 +50,11 @@ Rules:
 - **Never silently contradict these documents.** Follow the documentation maintenance rule below.
 - Keep the four docs consistent with each other: status names, field names, error codes, endpoint paths.
 - **Don't resolve open decisions on your own** (PRD.md §15). Notably:
-  - **D20:** when the buyer pays (current design: on retrieval);
   - **D2/D16:** whether x402 works on Hedera, and which settlement path;
   - **D15:** LLM provider;
   - **D12:** allowed data sources;
   - **D14:** ENSv2.
+- **D20 is decided (2026-12-05): pay on retrieval.** The buyer pays after delivery, through the seller's payment gate, with the hash committed before payment. No escrow, refunds or upfront payment.
 - Use the shared enums exactly as written in API_SPEC.md §1.8. For example, order statuses include `verification_failed` (not `rejected`), and task statuses include `bidding_closed`.
 
 ### Documentation maintenance rule (mandatory)

@@ -443,7 +443,7 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 |---|---|---|
 | A1 | The backend never holds funds | Avoids custody; real payments go directly from buyer to seller |
 | A2 | The payment gate lives on the seller's deliverable endpoint | Matches x402's "pay to access a resource" model; payment happens together with retrieval |
-| A3 | Pay on retrieval, with a hash committed before payment | Fair-exchange protection without escrow |
+| A3 | Pay on retrieval, with a hash committed before payment. **Confirmed** (PRD.md D20, decided 2026-12-05) | Fair-exchange protection without escrow |
 | A4 | Agents are independent processes using REST only | Matches the brief; agents can be swapped out |
 | A5 | Agents poll instead of receiving webhooks | Simplest reliable option for a hackathon. Sellers must still be reachable at `PUBLIC_URL` for deliverable retrieval |
 | A6 | Sealed bids, which the buyer can see only after bidding closes | Fair competition; matches the `bidding_closed` award phase |

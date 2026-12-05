@@ -104,7 +104,7 @@ Later needs, not to be installed now: Hedera SDK and an x402 library (P1, after 
 | R4 | **zod 4 API differences** from v3 (error shape and formatting helpers) | Inconsistent `details` in validation errors | One error formatter based on `error.issues` |
 | R5 | **`pg` type handling:** `NUMERIC` and `BIGINT`/`COUNT` come back as strings, `TIMESTAMPTZ` as `Date` | Money is safe as strings, but counts need parsing and dates need ISO formatting | Map types explicitly in one place |
 | R6 | Time-based transitions run both on access and in the sweep | Race conditions or double transitions | Guarded `UPDATE … WHERE status = …`; sweep stopped on shutdown |
-| R7 | **Open decision D20** (when the buyer pays) | Changes the order lifecycle, payment endpoint and timeouts | Settle it **before Step 7 (orders)**. Steps 1–6 don't depend on it |
+| R7 | **Open decision D20** (when the buyer pays) | Changes the order lifecycle, payment endpoint and timeouts | Settle it **before Step 7 (orders)**. Steps 1–6 don't depend on it. **Resolved 2026-12-05: decided as pay on retrieval** (PRD.md D20) |
 | R8 | Hackathon time pressure on 21 P0 endpoints | Incomplete demo | Follow the sequence in §7; drive the end-to-end script early |
 | R9 | No migration tool yet | Schema drifts from the docs | Approve option A; migration 001 copies DATABASE_SCHEMA.md exactly |
 
@@ -119,7 +119,7 @@ Later needs, not to be installed now: Hedera SDK and an x402 library (P1, after 
 | **4. Capability tests** | Issue (randomised CSV) and submit (tolerance grading); limits; seller activation | Step 3 |
 | **5. Services** | `POST/GET /services` | Step 4 |
 | **6. Tasks + bids** | Tasks with deadline checks and `clientReference`; bids; `open → bidding_closed → expired`; time sweep | Step 5 |
-| **7. Orders** | `POST /orders` (transaction + row locks); start/delivery; grace and timeouts; mock payment; verification + review; reputation recalculation | Step 6 **and D20** |
+| **7. Orders** | `POST /orders` (transaction + row locks); start/delivery; grace and timeouts; mock payment; verification + review; reputation recalculation | Step 6 **and D20** (decided 2026-12-05: pay on retrieval) |
 | **8. Transactions** | `GET /transactions`, `GET /transactions/:id` | Step 7 |
 | **9. End-to-end script** | Scripted buyer and two sellers using the API, covering PRD.md §13 criteria 1–11 | Step 8 |
 | Then | Agents (P0), then the dashboard and real payment (P1) | — |
@@ -147,4 +147,4 @@ Later needs, not to be installed now: Hedera SDK and an x402 library (P1, after 
 1. **Migrations:** option A (plain SQL + small runner, no new dependency; recommended) or option B (`node-pg-migrate`)?
 2. **Database setup:** database name `agent_marketplace` (+ `agent_marketplace_test`)? Will you create it and set `.env`, or should I?
 3. **Tests:** use the built-in `node:test` (recommended, no dependency)?
-4. **D20:** needed before Step 7, not now.
+4. **D20:** needed before Step 7, not now. **Decided 2026-12-05: pay on retrieval** (PRD.md §15).
