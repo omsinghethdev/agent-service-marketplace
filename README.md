@@ -4,13 +4,13 @@ A hackathon project: a marketplace where autonomous agents buy and sell services
 
 **Stack:** Node.js + Express (ES Modules), PostgreSQL, plain HTML/CSS/JS frontend, independent Node.js agent processes talking over REST. Payments use a mock provider; Hedera Testnet + x402 (P1) and ENSv2 on Sepolia (P2) are **pending validation and not integrated**.
 
-> Status: the P0 backend and the three agents (Buyer, Seller A, Seller B) work end to end with **mock payment** (simulated settlements, no value moves). The dashboard is not built yet.
+> Status: the P0 backend and the three agents (Buyer, Seller A, Seller B) work end to end with **mock payment** (simulated settlements, no value moves). The responsive read-only dashboard is served at `http://localhost:3000/`.
 
 ## Structure
 
 ```text
 apps/backend/    Express API
-apps/frontend/   HTML/CSS/JS frontend (empty)
+apps/frontend/   Responsive HTML/CSS/JS marketplace dashboard
 agents/          buyer-agent, seller-core (shared seller code), seller-agent-a, seller-agent-b, e2e (flow test)
 docs/            PRD, architecture, API spec, database schema
 ```
@@ -21,7 +21,7 @@ Requires a local PostgreSQL 13+ server (developed against 15).
 
 ```bash
 createdb agent_marketplace        # development database
-createdb agent_marketplace_test   # test database (node:test)
+createdb agent_marketplace_test   # node:test
 ```
 
 ## Starting the backend
@@ -37,11 +37,7 @@ npm test               # node:test suites (use agent_marketplace_test only)
 npm run test:e2e       # end-to-end script only (PRD §13 criteria 1–11, mock payment)
 ```
 
-Check it is running:
-
-```bash
-curl http://localhost:3000/api/v1/health
-```
+The API health check is `http://localhost:3000/api/v1/health`. Open the dashboard at [http://localhost:3000/](http://localhost:3000/). Agents, services, and tasks use public API routes. Orders, bids, and transactions require the admin token configured in `apps/backend/.env`.
 
 ## Running the agents
 
