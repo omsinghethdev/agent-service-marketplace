@@ -1,0 +1,26 @@
+[
+  {
+    "id": "brief-001",
+    "brief": "Analyze our regional sales figures and give per-region mean and median with a short summary for each region. Budget 10 HBAR.",
+    "task": {
+      "serviceType": "data_analysis",
+      "title": "Regional sales statistics",
+      "description": "Per-region count, mean, median, min and max of value, with a one-line summary per region.",
+      "inputSpec": {
+        "dataset": "region,value\nnorth,12\nnorth,15\nnorth,11\nnorth,14\nnorth,13\nnorth,16\nnorth,12\nnorth,10\nsouth,9\nsouth,8\nsouth,11\nsouth,7\nsouth,10\nsouth,9\nsouth,12\neast,20\neast,22\neast,19\neast,25\neast,21\neast,18\nwest,5\nwest,7\nwest,6\nwest,8\nwest,4\nwest,6\nwest,7\nwest,5\nwest,6",
+        "outputFormat": "json",
+        "requiredFields": [
+          "region",
+          "mean",
+          "median",
+          "summary"
+        ]
+      },
+      "maxBudget": "10.00",
+      "currency": "HBAR",
+      "biddingWindowSeconds": 20,
+      "awardWindowSeconds": 120,
+      "deliveryWindowSeconds": 900
+    }
+  }
+]

@@ -20,3 +20,8 @@ npm-debug.log*
 .DS_Store
 .idea/
 .vscode/
+
+# Agent runtime state (API keys) and deliverables
+agents/*/state*.json
+agents/*/deliverables/
+*.tmp

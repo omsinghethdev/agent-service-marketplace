@@ -32,10 +32,12 @@ A hackathon **agent-to-agent service marketplace**. Independent AI agents discov
 - seller capability tests (Step 4);
 - service management (Step 5);
 - tasks and bidding, with the task time sweep (Step 6);
-- orders, mock payment (pay on retrieval), verification, reviews, order timeouts and reputation (Step 7). The seller's 402 payment gate is built with the seller agents;
-- read-only transaction history, `GET /transactions` and `GET /transactions/:id` (Step 8). Reputation is exposed through the Agent resource; there is no separate reputation endpoint.
+- orders, mock payment (pay on retrieval), verification, reviews, order timeouts and reputation (Step 7);
+- read-only transaction history, `GET /transactions` and `GET /transactions/:id` (Step 8). Reputation is exposed through the Agent resource; there is no separate reputation endpoint;
+- the end-to-end script, `apps/backend/test/e2e.test.js` (`npm run test:e2e`), covering PRD.md §13 criteria 1–11 with mock payment (Step 9);
+- the Buyer Agent and Seller Agents A and B, including the seller's 402 payment gate (mock mode) and the agent-to-agent flow test in `agents/e2e` (Step 10). The LLM steps run on their deterministic fallbacks until D15 is decided.
 
-The end-to-end script (Step 9) and the agent processes are not built yet. See the endpoint index in API_SPEC.md §1.9.
+Not built yet: the dashboard (P1), real x402/Hedera payment (P1, pending validation) and ENS (P2). See the endpoint index in API_SPEC.md §1.9.
 
 ## 2. Source of truth
 
@@ -77,7 +79,7 @@ Additions that only fill a documented gap (for example a new helper file in an e
 - **Backend:** Node.js, Express 5, JavaScript **ES Modules** (`"type": "module"`), `zod` (v4) for validation, `pg` for PostgreSQL, `dotenv`, `cors`, `nodemon` (dev).
 - **Database:** PostgreSQL 13+ (`gen_random_uuid()`).
 - **Frontend:** plain HTML, CSS, and vanilla JS in `apps/frontend`, served statically by the backend. No framework.
-- **Agents:** independent Node.js processes in `agents/*`, communicating over REST/HTTP JSON.
+- **Agents:** independent Node.js processes in `agents/*`, communicating over REST/HTTP JSON. **No npm dependencies:** they use Node 24 built-ins (`fetch`, `node:http`, `node:crypto`, `process.loadEnvFile`, `node:test`).
 - **Payment:** `PaymentProvider` interface.
   - `MockPaymentProvider` is **P0**.
   - `RealX402PaymentProvider` (x402 + Hedera Testnet) is **P1, pending validation**. Build it only after the spike in PRD.md §12 passes.
@@ -89,8 +91,10 @@ Additions that only fill a documented gap (for example a new helper file in an e
 apps/backend/src/{config,routes,controllers,services,middleware,utils}/  server.js
 apps/frontend/                 dashboard (P1)
 agents/buyer-agent/            buyer process
-agents/seller-agent-a/         seller process A
-agents/seller-agent-b/         seller process B
+agents/seller-core/            shared seller code (run by seller A and B)
+agents/seller-agent-a/         seller process A (package.json, .env, state, deliverables)
+agents/seller-agent-b/         seller process B (package.json, .env, state, deliverables)
+agents/e2e/                    agent-to-agent flow test (backend + real agent processes)
 docs/                          source-of-truth documents
 ```
 
@@ -115,7 +119,20 @@ curl http://localhost:3000/api/v1/health
   - Use the explicit constraint names from the migration when mapping database errors to API error codes.
   - Every `UPDATE` must set `updated_at = now()` (there are no triggers). The one exception is the heartbeat write to `agents.last_seen_at`.
   - `db:seed` doesn't exist yet.
-- **Tests:** Node's built-in `node:test` with native `fetch` (no test library). `npm test` runs `apps/backend/test/**/*.test.js`. Every test file must `import './helpers/testEnv.js'` **first**; it switches `DATABASE_URL` to the test database. Test new code through `createApp()` + `test/helpers/server.js`. Database tests call `resetTestDatabase()` (from `test/helpers/db.js`) to start from a freshly migrated schema, or use `inRollback()` for fixture rows. Tests must not leave anything behind. Test files run one at a time.
+- **Tests:** Node's built-in `node:test` with native `fetch` (no test library). `npm test` runs `apps/backend/test/**/*.test.js`. Every test file must `import './helpers/testEnv.js'` **first**; it switches `DATABASE_URL` to the test database. Test new code through `createApp()` + `test/helpers/server.js`. Database tests call `resetTestDatabase()` (from `test/helpers/db.js`) to start from a freshly migrated schema, or use `inRollback()` for fixture rows. Tests must not leave anything behind. Test files run one at a time. `npm run test:e2e` runs only the end-to-end script; it uses real short deadlines and takes about 10 s.
+
+**Agents** (each needs its own `.env`, copied from its `.env.example`):
+
+```bash
+cd agents/seller-agent-a && npm start   # Seller A (gate on :4001)
+cd agents/seller-agent-b && npm start   # Seller B (gate on :4002)
+cd agents/buyer-agent && npm start      # Buyer (reads tasks.json)
+cd agents/seller-core && npm test       # seller unit tests
+cd agents/buyer-agent && npm test       # buyer unit tests
+cd agents/e2e && npm test               # agent-to-agent flow on agent_marketplace_test (~25 s)
+```
+
+The flow test resets `agent_marketplace_test`, starts the backend on it with short time windows, and runs real agent processes from temporary directories (no local `.env` is read).
 
 Verify changes by running the server and calling the endpoints.
 
@@ -184,7 +201,7 @@ Verify changes by running the server and calling the endpoints.
 ## 7. Agent development rules
 
 - Buyer, Seller A, and Seller B are **separate processes**. Each has its own `package.json`, `.env`, keys, and state file.
-- Agents communicate **only** through the documented REST APIs. They never access the database directly and never import code from `apps/backend` or from each other.
+- Agents communicate **only** through the documented REST APIs. They never access the database directly and never import code from `apps/backend` or from each other. **Exception (decided 2026-12-05):** Seller A and Seller B both run the shared code in `agents/seller-core`; the buyer never imports it. The buyer's `src/lib/` helpers are a separate copy of the seller-core ones.
 - The only direct agent-to-agent call is the buyer fetching `GET /deliverables/:orderId` from a seller's payment gate. Its rules are in ARCHITECTURE.md §5.3: a 402 only while the order is unpaid, and never charging twice.
 - Agents **poll** the backend every `POLL_INTERVAL_MS`. No webhooks.
 - Agents save `{ agentId, apiKey }` in their `STATE_FILE` (git-ignored) and register again on a `401`.

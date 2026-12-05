@@ -23,9 +23,10 @@
 | Seller capability tests: generation, grading, activation (FR-9–FR-12) | **Implemented** |
 | Service management: create, list, get, update/deactivate/reactivate (FR-13–FR-14b) | **Implemented** |
 | Tasks and bidding: create, list, get, sealed bids, buyer bid comparison, `open → bidding_closed → expired` (FR-15 backend part, FR-17–FR-19, FR-21) | **Implemented** |
-| Orders, backend side: accept a bid, start, delivery with hash commitment, mock payment (pay on retrieval, D20), verification + review, delivery/payment/verification timeouts, reputation (FR-20 backend part, FR-24–FR-27, FR-29 backend part, FR-30, FR-31, FR-33) | **Implemented**. The seller's 402 payment gate and the agents themselves are not built yet |
+| Orders, backend side: accept a bid, start, delivery with hash commitment, mock payment (pay on retrieval, D20), verification + review, delivery/payment/verification timeouts, reputation (FR-20 backend part, FR-24–FR-27, FR-29 backend part, FR-30, FR-31, FR-33) | **Implemented**. The seller's 402 payment gate is in the seller agents (Step 10) |
 | Transaction history: `GET /transactions`, `GET /transactions/:id` (FR-34) | **Implemented** (read-only) |
-| Agent processes (including the seller payment gate), end-to-end script | Planned, P0 |
+| End-to-end script: one scripted buyer and two sellers through the real HTTP API, covering §13 criteria 1–11 with mock payment (`npm run test:e2e`) | **Implemented** (Step 9). It uses a test-only stand-in for the seller payment gate and a deterministic fallback in place of the buyer's LLM |
+| Agent processes: Buyer Agent, Seller Agents A and B (shared `agents/seller-core`), seller payment gate, agent-to-agent flow test (`agents/e2e`) | **Implemented** (Step 10), mock payment. The LLM steps use their deterministic fallbacks until D15 is decided |
 | `MockPaymentProvider` (simulated settlement recorded by the backend) | **Implemented** (backend side). No value moves |
 | `RealX402PaymentProvider` (x402 + Hedera Testnet) | Planned, P1. **Not validated; not integrated.** Depends on the spike in §12 |
 | Read-only dashboard | Planned, P1 |

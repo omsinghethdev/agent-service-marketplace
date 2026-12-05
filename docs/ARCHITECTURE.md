@@ -129,18 +129,28 @@ Internal layering follows the existing folders: `routes/` → `controllers/` →
 | `test/` | `node:test` + `fetch` suites, run one file at a time (`--test-concurrency=1`) because some reset the test schema. `test/helpers/testEnv.js` must be imported first: it points `DATABASE_URL` at `TEST_DATABASE_URL` and refuses databases whose name doesn't end in `_test`. `test/helpers/db.js` provides `resetTestDatabase()` and `inRollback()` |
 
 ### 3.2 Buyer Agent (`agents/buyer-agent`)
+**Status:** implemented in Step 10 (mock payment; LLM hooks use the deterministic fallback until D15 is decided).
 - On startup, loads its agent ID and API key from its state file, or registers (and registers again after a `401`).
 - Reads task briefs from `tasks.json`. The **LLM** turns each brief into a structured task, which is validated against a schema. If that fails, the agent uses the brief's own structured fields.
 - Polls its task. Once it is `bidding_closed`, fetches the bids, calculates the deterministic scores (PRD.md §8.5), and asks the **LLM** to choose a bid and explain why. The choice must be a valid bid ID; otherwise the highest score wins. Accepts the bid before `awardDeadline` and sends `selectionRationale`.
 - Polls the order until it is `delivered`, then follows the payment flow (§4). Before paying, it checks the amount, currency, order ID, and recipient in the 402 requirement.
 - Saves the payment reference so retries never pay twice. Verifies the deliverable (SHA-256, parse, required fields) and reports the result and a rating.
+- Handles briefs one at a time. The `POST /tasks` and `POST /orders` bodies are saved in the state file **before** they are sent, so a retry or restart repeats the same payload and gets `200` (no duplicate task or order). The outcome of each brief is logged (`OUTCOME <briefId>: …`) and kept in the state file; this is the report to the owner.
+- Pays only after the seller's gate answered `402` with matching terms. If the gate is unreachable it doesn't pay and retries on the next poll.
+- Rating rule (deterministic): 5 if verification passed and delivery was on time, 4 if it was late, 1 if verification failed.
+- **`tasks.json` format:** an array of `{ id, brief, task }`. `id` becomes the task's `clientReference`; `brief` is the natural-language request (input for the LLM, D15); `task` holds the structured fields used as the fallback: `serviceType`, `title`, `description`, `inputSpec`, `maxBudget`, `currency`, and the windows `biddingWindowSeconds`, `awardWindowSeconds` (optional) and `deliveryWindowSeconds`, counted from task creation.
 
 ### 3.3 Seller Agents (`agents/seller-agent-a`, `agents/seller-agent-b`)
+**Status:** implemented in Step 10 (mock payment; template report until D15 is decided).
+
+**Code layout:** both sellers run the same code from `agents/seller-core` (decided 2026-12-05). `seller-agent-a` and `seller-agent-b` each contain only their `package.json` (`npm start` runs `../seller-core/src/index.js`), `.env`, state file and deliverables folder. The process reads everything from its working directory, so the two sellers have separate identities, keys, state and strategy, and differ only in configuration.
+
+**Dataset (P0, `data_analysis`):** the task carries the data inline as `inputSpec.dataset`, a `region,value` CSV (at most 10 000 rows). Sellers fetch no URLs, so D12 (allowed data sources) is not involved. A seller skips tasks without a usable dataset, with an `outputFormat` other than `json`, or with `requiredFields` it can't produce (it can produce `region`, `count`, `mean`, `median`, `min`, `max`, `summary`).
 - Two **independent** processes, each with its own configuration and keys and a different pricing and speed strategy.
 - Register (with the same state-file behaviour as the buyer), take the capability test, and publish services.
-- Poll `open` tasks and bid using rule-based checks (service type, minimum price, deadline feasibility).
+- Poll `open` tasks and bid using rule-based checks (service type, currency, minimum price, deadline feasibility, executable input). Price = max(`MIN_PRICE`, `maxBudget` × `PRICE_FACTOR`), capped at `maxBudget`, rounded to cents; ETA = `BASE_DELIVERY_SECONDS`. Each task is evaluated once; the decision is saved in the state file.
 - Poll their orders, start the ones they won, and run the analysis. **Statistics are computed in code. The LLM writes the narrative summary and report**, with a template if the LLM is unavailable.
-- Save each deliverable under its order ID, compute its SHA-256, and submit the delivery before `deliveryGraceUntil`.
+- Save each deliverable under its order ID, compute its SHA-256, and submit the delivery before `deliveryGraceUntil`. The file is written once and reused after a restart, so the committed hash never changes.
 - Run an HTTP server that exposes `GET /deliverables/:orderId` behind the **payment gate** (§5.3) and `GET /health`.
 - Must be reachable from the buyer at `PUBLIC_URL`. Polling the backend does **not** remove this requirement.
 
@@ -414,7 +424,9 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 | `POLL_INTERVAL_MS` | P0 | Polling interval |
 | `TASKS_FILE` | P0 | Task briefs (`tasks.json`) |
 | `SCORING_WEIGHTS` | P0 | `0.4,0.4,0.2` (price, quality, speed) |
-| `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` | P0 | Optional. Without them the agent uses its deterministic fallback |
+| `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` | P0 | Optional. Without them the agent uses its deterministic fallback. **Implemented:** only `none` (or unset) is accepted until D15 is decided |
+| `SELLER_REQUEST_TIMEOUT_MS` | Implemented | Timeout for requests to a seller's gate (default `10000`) |
+| `EXIT_WHEN_DONE` | Implemented | `true` = exit after every brief has finished (scripted runs); default `false` |
 | `HEDERA_ACCOUNT_ID`, `HEDERA_PRIVATE_KEY` | P1 | Paying in real mode |
 | `ENS_NAME`, `EVM_ADDRESS` | P2 | Identity |
 
@@ -424,10 +436,11 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 |---|---|---|
 | `BACKEND_URL`, `AGENT_NAME`, `STATE_FILE`, `PAYMENT_PROVIDER`, `POLL_INTERVAL_MS` | P0 | Same as the buyer |
 | `PORT`, `PUBLIC_URL` | P0 | Deliverable server; `PUBLIC_URL` is registered as `endpointUrl` |
-| `SERVICE_TYPES` | P0 | For example `data_analysis` |
+| `SERVICE_TYPES` | P0 | For example `data_analysis`. **Implemented:** only `data_analysis` can be executed, so other types are refused at startup |
+| `CURRENCY` | Implemented | Currency the seller prices and bids in (default `HBAR`); tasks in other currencies are skipped |
 | `MIN_PRICE`, `PRICE_FACTOR`, `BASE_DELIVERY_SECONDS` | P0 | Pricing and speed strategy (different for A and B) |
 | `DELIVERABLES_DIR` | P0 | Local storage for deliverables |
-| `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` | P0 | Optional. Without them a template is used |
+| `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` | P0 | Optional. Without them a template is used. **Implemented:** only `none` (or unset) is accepted until D15 is decided |
 | `CAPABILITY_TEST_FAIL_FIRST`, `SIMULATE_NO_DELIVERY` | P0 (demo flags) | PRD.md acceptance criteria 3 and 11 |
 | `HEDERA_ACCOUNT_ID` | P1 | Account that receives payment |
 | `X402_FACILITATOR_URL` | P1 | Path A only |
@@ -436,7 +449,7 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 ## 11. Demo operations
 
 - **Reset and seed:** backend scripts `db:reset` (drop and recreate the schema from migrations) and `db:seed` (optional demo data). For development only.
-- **Agent state:** agents keep `{ agentId, apiKey }` in `STATE_FILE`, and register again when they get a `401` after a reset. State files must be added to `.gitignore` during implementation.
+- **Agent state:** agents keep `{ agentId, apiKey }` in `STATE_FILE`, and register again when they get a `401` after a reset. State files (`agents/*/state*.json`) and deliverable folders (`agents/*/deliverables/`) are git-ignored.
 - **Task source:** the buyer reads briefs from `agents/buyer-agent/tasks.json` on startup and posts them one at a time.
 - **Testnet setup:**
   - P0 needs none.
@@ -466,7 +479,7 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 | Process | Default port | Status |
 |---|---|---|
 | Backend (+ dashboard static files, P1) | 3000 | Implemented (health only) |
-| Seller Agent A | 4001 | P0 |
-| Seller Agent B | 4002 | P0 |
-| Buyer Agent | none (client only) | P0 |
+| Seller Agent A | 4001 | Implemented (Step 10) |
+| Seller Agent B | 4002 | Implemented (Step 10) |
+| Buyer Agent | none (client only) | Implemented (Step 10) |
 | PostgreSQL | 5432 | P0 |

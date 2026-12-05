@@ -1,0 +1,11 @@
+{
+  "name": "asm-seller-core",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Shared seller agent code for the Agent Service Marketplace. Started from agents/seller-agent-a or agents/seller-agent-b with that seller's own .env.",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.js\""
+  }
+}

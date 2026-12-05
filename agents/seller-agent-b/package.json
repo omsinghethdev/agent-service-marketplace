@@ -1,0 +1,12 @@
+{
+  "name": "asm-seller-agent-b",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Seller Agent B: runs the shared seller code (../seller-core) with this directory's .env, state file and deliverables.",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node ../seller-core/src/index.js",
+    "dev": "node --watch-path=../seller-core/src ../seller-core/src/index.js"
+  }
+}
