@@ -8,6 +8,26 @@ import { isMoney } from './lib/money.js';
 // data_analysis (PRD.md §6), which is also the only capability-test type.
 export const EXECUTABLE_SERVICE_TYPES = ['data_analysis'];
 
+// Address to bind the payment gate to when PUBLIC_URL is a loopback URL, so a
+// buyer on this machine can reach the gate at exactly that URL:
+//   localhost -> 127.0.0.1 (clients try ::1, then 127.0.0.1)
+//   127.x.x.x -> that exact address
+//   [::1]     -> ::1 (WHATWG URL keeps the brackets in `hostname`)
+// Returns undefined for any other host (listen on all interfaces).
+// URL parsing normalises short forms such as 127.1 and [0:0:0:0:0:0:0:1].
+export function loopbackBindHost(value) {
+  const { hostname } = new URL(value);
+  if (hostname === 'localhost') return '127.0.0.1';
+  if (hostname === '[::1]') return '::1';
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) return hostname;
+  return undefined;
+}
+
+// True for http(s)://localhost, 127.x.x.x and [::1] URLs.
+export function isLoopbackUrl(value) {
+  return loopbackBindHost(value) !== undefined;
+}
+
 export function loadSellerConfig(env = process.env, cwd = process.cwd()) {
   const read = createReader(env);
 
@@ -22,6 +42,13 @@ export function loadSellerConfig(env = process.env, cwd = process.cwd()) {
     pollIntervalMs: read.int('POLL_INTERVAL_MS', { fallback: 3000, min: 100, max: 60_000 }),
     port: read.int('PORT', { fallback: undefined, min: 1, max: 65535 }),
     publicUrl: read.url('PUBLIC_URL'),
+    // Interface the payment gate listens on. Unset: the loopback address of a
+    // loopback PUBLIC_URL (only this machine can use it anyway, see
+    // loopbackBindHost), else all interfaces.
+    gateHost: read.matches('GATE_HOST', /^[A-Za-z0-9.:-]{1,255}$/, {
+      required: false,
+      message: 'must be a host name or IP address (for example 127.0.0.1, or 0.0.0.0 for all interfaces)',
+    }),
     serviceTypes: [],
     minPrice: read.string('MIN_PRICE', { required: true, max: 30 }),
     priceFactor: read.matches('PRICE_FACTOR', /^(0(\.\d{1,3})?|1(\.0{1,3})?)$/, {
@@ -35,6 +62,9 @@ export function loadSellerConfig(env = process.env, cwd = process.cwd()) {
     simulateNoDelivery: read.bool('SIMULATE_NO_DELIVERY'),
   };
 
+  if (config.gateHost === undefined && config.publicUrl !== undefined) {
+    config.gateHost = loopbackBindHost(config.publicUrl);
+  }
   if (config.port === undefined) read.problem('PORT', 'is required');
   if (config.baseDeliverySeconds === undefined) read.problem('BASE_DELIVERY_SECONDS', 'is required');
   if (config.minPrice !== undefined && (!isMoney(config.minPrice) || !/[1-9]/.test(config.minPrice))) {

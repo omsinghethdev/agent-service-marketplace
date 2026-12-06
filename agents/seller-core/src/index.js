@@ -38,8 +38,10 @@ const store = createDeliverableStore(config.deliverablesDir);
 seller = createSeller({ config, client, stateStore, store, log });
 
 const server = createGateServer({ client, store, getAgentId: () => stateStore.get().agentId, log });
-server.listen(config.port, () => {
-  log.info(`payment gate listening on port ${config.port} (public URL ${config.publicUrl})`, {
+// GATE_HOST, or loopback by default for a loopback PUBLIC_URL (config.js).
+// Undefined means all interfaces.
+server.listen({ port: config.port, host: config.gateHost }, () => {
+  log.info(`payment gate listening on port ${config.port} (host ${config.gateHost ?? 'all interfaces'}, public URL ${config.publicUrl})`, {
     paymentProvider: config.paymentProvider,
     minPrice: config.minPrice,
     priceFactor: config.priceFactor,

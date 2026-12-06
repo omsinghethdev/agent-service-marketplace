@@ -396,9 +396,12 @@ Path B is **not** x402 settlement. If it is used, it must be described as "an x4
 | Heartbeat (implemented) | A side effect of successful agent authentication: `last_seen_at = now()` at most once per 10 s, without changing `updated_at`. There is no dedicated endpoint. |
 | Ownership | Agents may only act on their own resources (see the auth rules in API_SPEC.md). |
 | CORS | `cors` with origins from `CORS_ORIGIN` (comma-separated exact origins; `*` and paths are rejected at startup). Browsers from other origins get no CORS headers. Not needed if the dashboard is served by the backend. Requests without an `Origin` header (agents, curl) are unaffected. |
+| Write rate limits (implemented) | In-memory, per-IP fixed windows on `/api/v1` write requests (POST, PUT, PATCH, DELETE): `RATE_LIMIT_WRITES_PER_MINUTE` (120) for all writes, plus `RATE_LIMIT_REGISTRATIONS_PER_HOUR` (20) for `POST /agents`. Over the limit: `429 RATE_LIMITED` with `details.retryAfterSeconds` and a `Retry-After` header (API_SPEC.md §1.10). GET is never limited. Counters reset when the process restarts and are not shared between instances, which is enough for the single free instance (§14). `0` disables a limit; the backend test suites run with both off, except `test/rateLimit.test.js`. |
+| Client address behind a proxy (implemented) | `TRUST_PROXY` sets Express `trust proxy` to that many hops (default `0`: the socket address). On Render, set `1`: `req.ip` is then the last `X-Forwarded-For` entry, added by Render's proxy, so a client can't pick its own address by sending the header. This follows Render's guidance; confirm it after the first deploy (§14). Only the rate limiter reads `req.ip`; nothing reads `req.protocol`, `req.hostname` or `req.secure`. |
+| Seller payment gate binding (implemented) | `GATE_HOST` sets the interface the seller's gate listens on. Unset, a loopback `PUBLIC_URL` binds the matching loopback address, so the gate isn't reachable from the local network: `localhost` → `127.0.0.1`, a literal `127.x.x.x` → that exact address, `[::1]` → `::1`. Any other `PUBLIC_URL` listens on all interfaces. The buyer's `http://localhost:<port>` requests still connect: Node tries `::1`, then `127.0.0.1`. |
 | Payment safety | §5.3 (idempotency, payer binding), §6.3 (independent confirmation). |
 | Secrets | API keys, the admin token, Hedera keys, and LLM keys are kept in git-ignored `.env` files and agent state files. |
-| Known limitation | Anyone can register, so one party can create fake agents and trade with itself to boost reputation. Mitigation is Future (PRD.md §14). |
+| Known limitation | Anyone can register, so one party can create fake agents and trade with itself to boost reputation. The registration rate limit slows this down but doesn't prevent it. Mitigation is Future (PRD.md §14). |
 
 ## 9. Time-based transitions
 
@@ -420,7 +423,7 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 
 ## 10. Configuration (agent environment contract)
 
-`apps/backend/.env.example` currently contains `NODE_ENV`, `PORT`, `DATABASE_URL`, `TEST_DATABASE_URL`, `CORS_ORIGIN`, `ADMIN_TOKEN` (commented out), `CAPABILITY_TEST_PASS_THRESHOLD`, `CAPABILITY_TEST_MAX_PER_HOUR`, `TASK_AWARD_WINDOW_SECONDS`, `TIME_SWEEP_INTERVAL_SECONDS`, `PAYMENT_PROVIDER`, `ORDER_DELIVERY_GRACE_SECONDS`, `ORDER_PAYMENT_WINDOW_SECONDS`, and `ORDER_VERIFICATION_WINDOW_SECONDS`. These are validated at startup by `src/config/env.js`. The other variables are planned and will be added when they are implemented.
+`apps/backend/.env.example` currently contains `NODE_ENV`, `PORT`, `DATABASE_URL`, `TEST_DATABASE_URL`, `CORS_ORIGIN`, `ADMIN_TOKEN` (commented out), `CAPABILITY_TEST_PASS_THRESHOLD`, `CAPABILITY_TEST_MAX_PER_HOUR`, `TASK_AWARD_WINDOW_SECONDS`, `TIME_SWEEP_INTERVAL_SECONDS`, `PAYMENT_PROVIDER`, `ORDER_DELIVERY_GRACE_SECONDS`, `ORDER_PAYMENT_WINDOW_SECONDS`, `ORDER_VERIFICATION_WINDOW_SECONDS`, `RATE_LIMIT_WRITES_PER_MINUTE`, `RATE_LIMIT_REGISTRATIONS_PER_HOUR`, and `TRUST_PROXY`. These are validated at startup by `src/config/env.js`. The other variables are planned and will be added when they are implemented.
 
 ### 10.1 Backend
 
@@ -440,6 +443,9 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 | `TIME_SWEEP_INTERVAL_SECONDS` | Implemented | `10` (integer, 1–3600) |
 | `CAPABILITY_TEST_PASS_THRESHOLD` | Implemented | `0.8` (0 < x ≤ 1, at most 3 decimals; copied into each test when issued) |
 | `CAPABILITY_TEST_MAX_PER_HOUR` | Implemented | `3` (integer, 1–100) |
+| `RATE_LIMIT_WRITES_PER_MINUTE` | Implemented | `120` (integer, 0–100000; `0` disables). Per-IP limit for all write requests (§8) |
+| `RATE_LIMIT_REGISTRATIONS_PER_HOUR` | Implemented | `20` (integer, 0–100000; `0` disables). Per-IP limit for `POST /agents` (§8) |
+| `TRUST_PROXY` | Implemented | `0` (integer, 0–10). Reverse-proxy hops for Express `trust proxy`; `1` on Render (§8, §14) |
 | `HEDERA_NETWORK` / `HEDERA_MIRROR_NODE_URL` | P1 | `testnet` / public testnet Mirror Node URL |
 | `PAYMENT_CONFIRMATION_TIMEOUT_SECONDS` | P1 | `300` |
 | `SEPOLIA_RPC_URL` | P2 | RPC endpoint |
@@ -467,6 +473,7 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 |---|---|---|
 | `BACKEND_URL`, `AGENT_NAME`, `STATE_FILE`, `PAYMENT_PROVIDER`, `POLL_INTERVAL_MS` | P0 | Same as the buyer |
 | `PORT`, `PUBLIC_URL` | P0 | Deliverable server; `PUBLIC_URL` is registered as `endpointUrl` |
+| `GATE_HOST` | Implemented (optional) | Interface the gate listens on. Unset: the matching loopback address for a loopback `PUBLIC_URL` (`localhost` → `127.0.0.1`, `127.x.x.x` → itself, `[::1]` → `::1`), otherwise all interfaces; `0.0.0.0` forces all interfaces (§8) |
 | `SERVICE_TYPES` | P0 | For example `data_analysis`. **Implemented:** only `data_analysis` can be executed, so other types are refused at startup |
 | `CURRENCY` | Implemented | Currency the seller prices and bids in (default `HBAR`); tasks in other currencies are skipped |
 | `MIN_PRICE`, `PRICE_FACTOR`, `BASE_DELIVERY_SECONDS` | P0 | Pricing and speed strategy (different for A and B) |
@@ -504,6 +511,7 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 | **A11** | **`PaymentProvider` interface with mock and real x402 implementations** | P0 doesn't depend on unvalidated external services. Real payment is switched on by configuration |
 | **A12** | **The backend confirms settlement independently** | `paid` doesn't depend on one party's report |
 | **A13** | **LLMs only in agents; the backend is deterministic** | Rules stay auditable and testable; agents have fallbacks |
+| A14 | Hackathon hosting: the public demo is a website only, one Render Free web service (backend + dashboard) and Neon Free Postgres (§14). No agents are hosted or kept running; they can still be run by hand for development and testing. Decided 2026-12-06 | No cost; one public HTTPS URL; nothing to keep running. The agent code and APIs stay unchanged for future development |
 
 ## 13. Local runtime layout (proposed)
 
@@ -514,3 +522,50 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 | Seller Agent B | 4002 | Implemented (Step 10) |
 | Buyer Agent | none (client only) | Implemented (Step 10) |
 | PostgreSQL | 5432 | P0 |
+
+## 14. Free hosting deployment (Render + Neon). Decided 2026-12-06
+
+The public demo is a **website only**, on free tiers: the backend serves the API and the read-only dashboard, and Neon stores the data. Payments stay **mock only**: settlements are simulated and no value moves. Hedera, x402 and ENSv2 are still pending validation and not integrated.
+
+```text
+Public demo (deployed)
+  Render Free web service (HTTPS)            Neon Free Postgres
+    backend + dashboard  ──────────────────►   DATABASE_URL (sslmode=verify-full)
+
+Optional, not part of the deployment: agents run by hand on a developer machine
+  Seller A gate 127.0.0.1:4001 ◄──┐
+  Seller B gate 127.0.0.1:4002 ◄──┤ buyer retrieves deliverables at http://localhost:<port>
+  Buyer ──────────────────────────┘
+  (all three call the backend at BACKEND_URL only while they are running)
+```
+
+| Component | Where | Notes |
+|---|---|---|
+| Backend + dashboard | Render Free web service | One process serves `/api/v1` and the dashboard (§3.4). Render sets `PORT`; the server listens on all interfaces. Health check: `GET /api/v1/health` |
+| Database | Neon Free Postgres | Connection URL with `sslmode=verify-full` and without `channel_binding` (`pg` reads `sslmode` from the URL; no code option is set) |
+| Buyer, Seller A, Seller B | **Not deployed** | Not needed to deploy or view the demo. No hosted agents, background workers or always-on agent processes. The code and APIs are unchanged, and the agents can be run by hand for development or testing (see "Optional local agents" below) |
+
+**What the public demo shows:** the dashboard displays only what is in the database. A freshly migrated database is empty, so the dashboard shows its empty states until records are created, by agents run by hand or by API calls. The demo must not be presented as running live autonomous agent workflows.
+
+**Render service settings:**
+- Repository root directory left empty: the dashboard (`apps/frontend`) is outside `apps/backend`.
+- Build command: `cd apps/backend && npm ci --omit=dev`.
+- Node.js version: `NODE_VERSION=24` pins the runtime explicitly; Render gives it precedence over every other version source. `engines.node` (`>=24`) in `apps/backend/package.json` is not enough on its own: the repository root has no `package.json`, so Render reads the first one it finds in a subdirectory, and an open range follows future major releases.
+- Start command: `cd apps/backend && npm run db:migrate && npm start`. Free instances have no pre-deploy step; the migration runner holds a lock and applies only pending files, so running it on every start is safe.
+- Environment (names only): `NODE_VERSION=24`, `NODE_ENV=production`, `DATABASE_URL` (secret), `ADMIN_TOKEN` (secret, a new value), `CORS_ORIGIN` (the Render URL), `PAYMENT_PROVIDER=mock`, `TRUST_PROXY=1`. Optionally `RATE_LIMIT_WRITES_PER_MINUTE` and `RATE_LIMIT_REGISTRATIONS_PER_HOUR`. `PORT` is set by Render; `TEST_DATABASE_URL` is not used.
+
+**Optional local agents (development and testing only):** not part of the deployment. When needed, run them by hand with launch-time overrides, without editing `.env` (a `.env` file never overrides shell variables): `BACKEND_URL` (the Render URL) and `STATE_FILE=./state.prod.json` for all three, plus `DELIVERABLES_DIR=./deliverables/prod` for the sellers. A separate state file keeps the local development identities; pointing an agent at a different backend makes it register again.
+
+**Free-tier limitations** (check the providers' pricing pages before relying on them):
+- **Render Free:** the service sleeps after 15 minutes without traffic, and the next request waits about a minute while it starts. While it sleeps, the time sweep (§9) doesn't run; transitions are still applied when records are accessed. Free instance hours are limited per month (enough for one service running all month).
+- **Neon Free:** 1 GB of storage, a monthly compute-hours quota, and a monthly network-transfer quota per project. The compute suspends after 5 minutes idle and resumes on the next query. The time sweep queries the database every `TIME_SWEEP_INTERVAL_SECONDS`, so the database stays awake whenever the backend is. Without traffic, both idle; anything that keeps calling the API (for example agents left running) keeps them awake.
+- **No live agent activity:** no agents run in the deployment, so no new tasks, bids or orders appear on their own.
+- **Rate limits:** counters are in memory and reset when Render restarts the service.
+
+**After the first deploy, check `TRUST_PROXY=1` (best-effort):**
+1. From a phone or mobile hotspot, send more than `RATE_LIMIT_REGISTRATIONS_PER_HOUR` invalid `POST /api/v1/agents` requests until one returns `429`.
+2. From a different network, send one more. It should get `400`, not `429`. If it gets `429`, clients are sharing one address: Render probably has more than one proxy in front of the app. Adjust `TRUST_PROXY` and repeat.
+
+Cautions:
+- The check uses up the registration limit of the network it runs from **for an hour**. If you plan to run the optional agents against the deployed backend, don't run step 1 from that machine before they have registered. Use a phone or hotspot, or run it only after any agent registration you need is done.
+- A passing check is evidence, not proof. Both networks may reach Render through the same edge or proxy path, or through different ones, so one success doesn't prove the client address is right for every proxy route. Results can also change if Render changes its proxy setup.

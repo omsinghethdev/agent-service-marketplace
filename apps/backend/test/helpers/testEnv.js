@@ -22,3 +22,9 @@ process.env.DATABASE_URL = testUrl;
 // Fixed admin token for tests, independent of any local ADMIN_TOKEN.
 export const TEST_ADMIN_TOKEN = 'test-admin-token-0123456789abcdef0123456789';
 process.env.ADMIN_TOKEN = TEST_ADMIN_TOKEN;
+
+// The suites send many writes from 127.0.0.1, so the per-IP write limits are
+// off by default here. test/rateLimit.test.js sets its own limits.
+process.env.RATE_LIMIT_WRITES_PER_MINUTE = '0';
+process.env.RATE_LIMIT_REGISTRATIONS_PER_HOUR = '0';
+process.env.TRUST_PROXY = '0';

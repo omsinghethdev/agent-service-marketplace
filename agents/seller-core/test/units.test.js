@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { computeStats, DatasetError, parseDataset } from '../src/analysis.js';
-import { loadSellerConfig } from '../src/config.js';
+import { isLoopbackUrl, loadSellerConfig, loopbackBindHost } from '../src/config.js';
+import { createGateServer } from '../src/gate.js';
 import { createDeliverableStore, sha256 } from '../src/deliverables.js';
 import { createLogger } from '../src/lib/log.js';
 import { fromUnits, multiplyByRatio, toUnits } from '../src/lib/money.js';
@@ -52,6 +53,74 @@ describe('config', () => {
         return true;
       },
     );
+  });
+
+  test('payment gate host: the exact loopback address of a loopback PUBLIC_URL, all interfaces otherwise, GATE_HOST overrides', () => {
+    for (const [url, host] of [
+      ['http://localhost:4001', '127.0.0.1'],
+      ['http://LOCALHOST:4001', '127.0.0.1'],
+      ['http://127.0.0.1:4001', '127.0.0.1'],
+      ['http://127.0.0.2:4001', '127.0.0.2'],
+      ['http://127.1:4001', '127.0.0.1'], // URL parsing normalises short IPv4 forms
+      ['http://[::1]:4001', '::1'],
+      ['http://[0:0:0:0:0:0:0:1]:4001', '::1'],
+    ]) {
+      assert.equal(loopbackBindHost(url), host, url);
+      assert.equal(isLoopbackUrl(url), true, url);
+      assert.equal(loadSellerConfig({ ...ENV, PUBLIC_URL: url }).gateHost, host, url);
+    }
+    assert.equal(loadSellerConfig(ENV).gateHost, '127.0.0.1', 'default ENV uses http://localhost:4001');
+    for (const url of ['https://seller.example.com', 'http://192.168.1.20:4001', 'http://127.example.com', 'http://[::2]:4001', 'http://0.0.0.0:4001']) {
+      assert.equal(loopbackBindHost(url), undefined, url);
+      assert.equal(isLoopbackUrl(url), false, url);
+      assert.equal(loadSellerConfig({ ...ENV, PUBLIC_URL: url }).gateHost, undefined, url);
+    }
+    assert.equal(loadSellerConfig({ ...ENV, GATE_HOST: '0.0.0.0' }).gateHost, '0.0.0.0');
+    assert.equal(loadSellerConfig({ ...ENV, PUBLIC_URL: 'http://[::1]:4001', GATE_HOST: '127.0.0.1' }).gateHost, '127.0.0.1');
+    assert.equal(loadSellerConfig({ ...ENV, PUBLIC_URL: 'https://seller.example.com', GATE_HOST: '::' }).gateHost, '::');
+    assert.throws(() => loadSellerConfig({ ...ENV, GATE_HOST: 'bad host/x' }), /GATE_HOST must be a host name or IP address/);
+  });
+
+  // Binds a real gate to the configured host and checks that the buyer's URL reaches it.
+  async function withGate(publicUrlFor, check) {
+    const server = createGateServer({ client: {}, store: {}, getAgentId: () => 'seller-1', log: createLogger('T', { sink: { log() {}, error() {} } }) });
+    const config = loadSellerConfig({ ...ENV, PUBLIC_URL: publicUrlFor(4001) });
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen({ port: 0, host: config.gateHost }, resolve);
+    });
+    try {
+      await check(server.address());
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+  const health = async (url) => {
+    const res = await fetch(`${url}/health`);
+    assert.equal(res.status, 200, url);
+    assert.deepEqual(await res.json(), { status: 'ok', agentId: 'seller-1' });
+  };
+
+  test('IPv4: a localhost PUBLIC_URL binds 127.0.0.1 and is reachable through http://localhost and http://127.0.0.1', async () => {
+    await withGate((p) => `http://localhost:${p}`, async ({ address, port }) => {
+      assert.equal(address, '127.0.0.1');
+      await health(`http://localhost:${port}`);
+      await health(`http://127.0.0.1:${port}`);
+    });
+    await withGate((p) => `http://127.0.0.1:${p}`, async ({ address, port }) => {
+      assert.equal(address, '127.0.0.1');
+      await health(`http://127.0.0.1:${port}`);
+    });
+  });
+
+  test('IPv6: a [::1] PUBLIC_URL binds ::1 (not 127.0.0.1) and is reachable through http://[::1]', async () => {
+    await withGate((p) => `http://[::1]:${p}`, async ({ address, family, port }) => {
+      assert.equal(address, '::1');
+      assert.equal(family, 'IPv6');
+      await health(`http://[::1]:${port}`);
+      await assert.rejects(fetch(`http://127.0.0.1:${port}/health`), 'not listening on IPv4');
+    });
   });
 
   test('x402, an LLM provider (D15 open) and unsupported service types are refused', () => {

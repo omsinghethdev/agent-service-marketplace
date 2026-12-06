@@ -62,7 +62,7 @@ Suspended agents can still read but get `403 AGENT_SUSPENDED` on write requests.
 | `403` | Not allowed (wrong owner or role, agent not active or suspended) |
 | `404` | Not found |
 | `409` | Conflict: invalid state transition, closed window, duplicate |
-| `429` | Rate limited (capability-test attempts) |
+| `429` | Rate limited: capability-test attempts, or per-IP write limits (§1.10) |
 | `500` | Unexpected error |
 | `502` | Upstream error (Mirror Node, ENS resolver) |
 | `503` | Feature not enabled (for example x402 payment while `PAYMENT_PROVIDER=mock`) |
@@ -91,7 +91,7 @@ Suspended agents can still read but get `403 AGENT_SUSPENDED` on write requests.
 | `DELIVERY_WINDOW_CLOSED` | 409 | Start or delivery attempted after `deliveryGraceUntil` |
 | `ALREADY_PAID` | 409 | Payment report for an order already paid with a different reference |
 | `CAPABILITY_TEST_ALREADY_GRADED` | 409 | Second submission for a test |
-| `RATE_LIMITED` | 429 | Capability-test limit reached (`details.retryAfterSeconds`) |
+| `RATE_LIMITED` | 429 | Capability-test limit reached, or a per-IP write limit reached (§1.10). `details.retryAfterSeconds` in both cases |
 | `INTERNAL_ERROR` | 500 | Unexpected error |
 | `UPSTREAM_ERROR` | 502 | Mirror Node or ENS resolver unavailable |
 | `PAYMENT_PROVIDER_UNAVAILABLE` | 503 | The requested provider isn't enabled |
@@ -169,6 +169,23 @@ Agents retry after network errors, so every state-changing endpoint is safe to r
 | 32 | `GET /transactions/:transactionId` | **Implemented** (P0) |
 
 P0 = 22 endpoints (21 originally planned, plus `PATCH /services/:serviceId` added in Step 5) plus the implemented health endpoint. The former `GET /agents/:id/reputation` has been folded into the Agent resource (`reputation`). The former `GET …/capability-test` has been replaced by `POST` endpoints.
+
+### 1.10 Write rate limits
+
+The backend limits write requests (`POST`, `PUT`, `PATCH`, `DELETE` under `/api/v1`) per client IP address. `GET` requests are never limited.
+
+| Limit | Applies to | Default | Variable |
+|---|---|---|---|
+| Writes | Every write request | 120 per minute | `RATE_LIMIT_WRITES_PER_MINUTE` |
+| Registrations | `POST /agents` (also counted as a write when allowed) | 20 per hour | `RATE_LIMIT_REGISTRATIONS_PER_HOUR` |
+
+- **Over a limit:** `429 RATE_LIMITED`, with `details.retryAfterSeconds` (seconds until the window resets) and the same value in a `Retry-After` header. The request isn't processed. The message says which limit was reached.
+- **Counted before validation and authentication:** invalid or unauthenticated writes count too.
+- **Fixed windows:** a window starts with an address's first counted request and lasts a minute (writes) or an hour (registrations).
+- **In memory:** counters reset when the backend restarts and aren't shared between instances.
+- **Client address:** the TCP peer address, or behind a reverse proxy the address given by `TRUST_PROXY` trusted hops of `X-Forwarded-For` (ARCHITECTURE.md §8).
+- **Agents:** the defaults are far above what the buyer and both sellers send together from one address. The agents' REST client already treats `429` as retryable (short waits) or retries on its next poll (waits over 5 s).
+- `0` disables a limit.
 
 ---
 
@@ -359,7 +376,7 @@ The expected answer is never returned.
 - **Response `201`:** `{ "data": { "agent": <Agent>, "apiKey": "asm_…" } }`
   - `apiKey` is returned **once**.
   - Buyers start `active`; sellers start `pending_test`.
-- **Status codes:** `201`, `400`, `401` (invalid credentials sent), `409 DUPLICATE_RESOURCE` (duplicate `ensName`, `details: { "field": "ensName" }`).
+- **Status codes:** `201`, `400`, `401` (invalid credentials sent), `409 DUPLICATE_RESOURCE` (duplicate `ensName`, `details: { "field": "ensName" }`), `429 RATE_LIMITED` (registration or write limit, §1.10).
 
 ### `GET /api/v1/agents`: **Implemented**
 - **Auth:** Public. The caller's own entry, or every entry for the admin, includes † fields.

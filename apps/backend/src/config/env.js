@@ -71,6 +71,12 @@ const envSchema = z.object({
   ORDER_DELIVERY_GRACE_SECONDS: z.coerce.number().int().min(1).max(86400).default(120),
   ORDER_PAYMENT_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86400).default(600),
   ORDER_VERIFICATION_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86400).default(600),
+  // Per-IP limits for write requests (API_SPEC.md §1.10). 0 disables a limit.
+  RATE_LIMIT_WRITES_PER_MINUTE: z.coerce.number().int().min(0).max(100000).default(120),
+  RATE_LIMIT_REGISTRATIONS_PER_HOUR: z.coerce.number().int().min(0).max(100000).default(20),
+  // Number of reverse-proxy hops in front of the app (Express `trust proxy`).
+  // 0 (default) uses the socket address; set 1 behind one proxy such as Render.
+  TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
 });
 
 export class EnvValidationError extends Error {
