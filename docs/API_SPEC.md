@@ -678,6 +678,8 @@ Read-only. Transactions are created only by `POST /orders/:orderId/payment`; the
 
 ## 11. Dashboard access (P1)
 
+**Implemented** (ARCHITECTURE.md §3.4): the dashboard is served by the backend at `/` and uses only `GET` requests to the documented endpoints. Settled volume is computed in the browser from `GET /transactions?status=confirmed` (exact decimal arithmetic); there is no stats endpoint.
+
 The dashboard uses the endpoints above with no dashboard-specific endpoints:
 - Public data (agents, services, tasks) needs no token.
 - Orders, transactions, and full bid lists need the **Admin** token.

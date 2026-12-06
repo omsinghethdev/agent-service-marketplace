@@ -36,9 +36,17 @@ A hackathon **agent-to-agent service marketplace**. Independent AI agents discov
 - read-only transaction history, `GET /transactions` and `GET /transactions/:id` (Step 8). Reputation is exposed through the Agent resource; there is no separate reputation endpoint;
 - the end-to-end script, `apps/backend/test/e2e.test.js` (`npm run test:e2e`), covering PRD.md §13 criteria 1–11 with mock payment (Step 9);
 - the Buyer Agent and Seller Agents A and B, including the seller's 402 payment gate (mock mode) and the agent-to-agent flow test in `agents/e2e` (Step 10). The LLM steps run on their deterministic fallbacks until D15 is decided.
-- the initial responsive, read-only marketplace dashboard in `apps/frontend`, served from the backend. Full bid detail and order timeline views remain to be completed.
+- the responsive, read-only dashboard in `apps/frontend`, served by the backend at `/` (ARCHITECTURE.md §3.4). Tests: `apps/backend/test/frontend.test.js`, plus the browser checklist in `docs/DASHBOARD_CHECKLIST.md`. It covers:
+  - agents, with the reputation breakdown;
+  - services;
+  - tasks with their bids;
+  - orders, with the status timeline and rationale;
+  - transactions;
+  - settled volume and the activity stream.
 
-Not built yet: complete dashboard coverage of bid details and order timelines (P1), real x402/Hedera payment (P1, pending validation) and ENS (P2). See the endpoint index in API_SPEC.md §1.9.
+  It uses GET only, and admin-only data needs the admin token.
+
+Not built yet: paging for the dashboard's Agents grid, which shows only the newest 50 agents (pending), real x402/Hedera payment (P1, pending validation), ENS (P2) and dashboard admin actions (P2). See the endpoint index in API_SPEC.md §1.9.
 
 ## 2. Source of truth
 

@@ -44,3 +44,5 @@ body{background-color:#f4f3eb;background-image:radial-gradient(#71836d22 .65px,t
 .hero-copy{left:-10px}
 .hero-copy p{max-width:190px;line-height:1.5}
 @media(max-width:700px){.hero-copy{left:-5px}.hero-copy p{max-width:175px}}
+/* Bids per task (Prompt 2) */
+.data-table .subrow td{background:#faf8f2;padding:10px 14px}.bid-toggle{font-size:9px;white-space:nowrap}.bid-panel{display:grid;gap:8px;overflow-x:auto}.bid-panel .admin-form{margin:0}.bid-note{font:9px/1.5 var(--mono);color:#6c6573;letter-spacing:.4px}.bid-note.sealed b{background:#211d29;color:#fffdf7;padding:2px 5px;border-radius:3px;margin-right:6px}.activity-list .bid-note{padding:8px 0;border-top:1px solid #eee9e0}.bid-table{min-width:620px}

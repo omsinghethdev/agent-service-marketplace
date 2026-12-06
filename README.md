@@ -21,7 +21,7 @@ Requires a local PostgreSQL 13+ server (developed against 15).
 
 ```bash
 createdb agent_marketplace        # development database
-createdb agent_marketplace_test   # node:test
+createdb agent_marketplace_test   # test database (node:test)
 ```
 
 ## Starting the backend
@@ -37,7 +37,13 @@ npm test               # node:test suites (use agent_marketplace_test only)
 npm run test:e2e       # end-to-end script only (PRD §13 criteria 1–11, mock payment)
 ```
 
-The API health check is `http://localhost:3000/api/v1/health`. Open the dashboard at [http://localhost:3000/](http://localhost:3000/). Agents, services, and tasks use public API routes. Orders, bids, and transactions require the admin token configured in `apps/backend/.env`.
+Check it is running:
+
+```bash
+curl http://localhost:3000/api/v1/health
+```
+
+Open the read-only dashboard at [http://localhost:3000/](http://localhost:3000/). Agents, services, and tasks use public API routes. Orders, bids, transactions, settled volume, and order activity need the admin token (`ADMIN_TOKEN` in `apps/backend/.env`), entered once per browser session. Payments are mock: no real value moves. See `docs/DASHBOARD_CHECKLIST.md` for the browser checklist.
 
 ## Running the agents
 

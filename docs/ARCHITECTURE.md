@@ -1,7 +1,7 @@
 # Architecture: Agent Service Marketplace
 
 > **Document status:** Draft v2 for hackathon MVP. Status legend and P0/P1/P2 priorities as defined in [PRD.md](PRD.md).
-> **Implemented:** the backend foundation (§3.1), `GET /api/v1/health`, and the database schema with its migration system (DATABASE_SCHEMA.md §7). Everything else is Planned. **No payment, blockchain, identity, or LLM integration exists yet. x402 on Hedera Testnet has not been validated** (PRD.md §12).
+> **Implemented:** the backend (§3.1) with the P0 API and the database schema with its migration system (DATABASE_SCHEMA.md §7), the Buyer and Seller agents (§3.2, §3.3), and the read-only dashboard (§3.4), all with **mock payment** (no value moves). **No real payment, blockchain, identity, or LLM integration exists yet. x402 on Hedera Testnet has not been validated** (PRD.md §12).
 
 ## 1. High-level architecture
 
@@ -14,7 +14,7 @@
 | `PaymentProvider` interface | used by agents and backend | — | P0 |
 | `MockPaymentProvider` | backend mock ledger + agent adapters | — | P0 |
 | `RealX402PaymentProvider` | agent adapters + backend Mirror Node check | x402, Hedera SDK / Mirror Node | P1, **pending validation** |
-| Dashboard | `apps/frontend` | HTML, CSS, vanilla JS | P1 (read-only); admin actions P2 |
+| Dashboard | `apps/frontend` | HTML, CSS, vanilla JS | P1, implemented (read-only, served by the backend); admin actions P2 |
 
 External services:
 
@@ -154,16 +154,47 @@ Internal layering follows the existing folders: `routes/` → `controllers/` →
 - Run an HTTP server that exposes `GET /deliverables/:orderId` behind the **payment gate** (§5.3) and `GET /health`.
 - Must be reachable from the buyer at `PUBLIC_URL`. Polling the backend does **not** remove this requirement.
 
-### 3.4 Dashboard (`apps/frontend`): P1
-- Static HTML/CSS/JS, served by the backend (D13), calling the REST API with `fetch`.
-- Views:
-  - agents (status, online/offline from `lastSeenAt`, reputation breakdown, identity verified);
-  - services;
-  - tasks with their bids;
-  - orders with a timestamp for each status and the buyer's `selectionRationale`;
-  - transactions (provider, status, and the Hedera transaction ID linked to a testnet explorer when real).
-- Public data needs no token. Orders, transactions, and all bids need the admin token, which the operator enters.
-- Refreshes by polling. Suspend/reactivate is P2.
+### 3.4 Dashboard (`apps/frontend`): P1, implemented (read-only)
+- **Files:** plain `index.html`, `styles.css` and `app.js`; no framework, no build step, no dependencies.
+- **Serving:** the backend serves the folder with `express.static`, after the `/api/v1` routes and before the JSON 404 handler (`apps/backend/src/app.js`). Open `http://localhost:3000/`. This is D13's proposed default; D13 itself stays **Proposed** (PRD.md §15). Unknown paths still return the standard JSON `404 NOT_FOUND`.
+- **API communication:**
+  - `fetch` to the relative path `/api/v1`, so no CORS setup is needed when the backend serves the page.
+  - **GET requests only:** the dashboard never creates or changes data.
+  - It uses the documented endpoints and query parameters only (API_SPEC.md §11); there are no dashboard-specific endpoints.
+- **Authentication boundary:**
+  - Public data (agents, services, tasks) is loaded without a token.
+  - Orders, transactions, full bid lists, settled volume, and order/payment activity need the **admin token** (`ADMIN_TOKEN`). The operator enters it in the page.
+  - The token is kept in `sessionStorage` for the browser session and sent only on admin requests.
+  - A `401`/`403` clears it and shows the token form again.
+- **Refresh:**
+  - Polls every 15 s, plus a manual refresh button and a resync when the browser reconnects.
+  - The API status badge reflects the latest refresh.
+  - Errors are shown in place and retried on the next refresh.
+- **Views:**
+  - **Overview:** stat cards (registered agents, active services, open tasks, settled volume), the newest agents, and the activity stream.
+  - **Agents:** status, online/offline (`Agent.online`), identity verified, and for sellers the reputation breakdown (score /100, capability test %, completion and on-time rates, average rating, order counts).
+  - **Services.**
+  - **Task board:** tasks with their bids (below).
+  - **Orders:** a timeline of each status timestamp, the seller name, and the buyer's `selectionRationale`.
+  - **Transactions:** provider, amount, status, payment reference, and the HashScan link only when a real `hederaTransactionId` exists. None exist while payment is mock.
+  - The current view is kept in the URL hash (`#agents`, `#tasks`, …), so refresh and back/forward work.
+- **Bids per task:**
+  - `GET /tasks/:taskId/bids` (admin), fetched only when the operator opens a task. It is fetched again only when the task's `status`, `bidCount` or `updatedAt` changes; tasks with `bidCount` 0 are not fetched.
+  - Bids on `open` tasks are labelled **sealed**: agents can't see them yet; only admin access shows them (§12, A6).
+- **Settled volume:**
+  - The sum of `confirmed` transactions from `GET /transactions?status=confirmed` (admin), added in exact decimal arithmetic (8 decimal places, no floating point).
+  - It is recalculated only when the confirmed count changes, and is labelled **mock, NO REAL VALUE**.
+  - No token, a rejected token, zero, and a failed load are shown differently.
+- **Activity stream:**
+  - The newest 12 events, each taken from a timestamp field the API returns: agent registered, service published, task posted, and with the admin token, the order lifecycle and confirmed settlements. Records without a timestamp are skipped.
+- **Counts:** totals come from `pagination.total`. Lists load the newest 50 records (orders and transactions included) and say so when more exist.
+- **Escaping:** all API values are HTML-escaped before rendering.
+- **Known limitations:**
+  - The Agents grid shows only the newest 50 agents, so older agents can't be browsed (FRONTEND-ISSUE-VERIFICATION.md #12, **pending**).
+  - The other lists have no paging either.
+  - Settled volume adds up at most 2,000 confirmed transactions, and says "partial" beyond that.
+- **Not built:** suspend/reactivate (P2).
+- **Testing:** `apps/backend/test/frontend.test.js` covers static serving and source-level checks of `app.js` (read-only, documented endpoints, token handling, money and escaping helpers). Page behaviour is checked with the browser checklist in `docs/DASHBOARD_CHECKLIST.md`.
 
 ## 4. Communication flow
 
@@ -478,7 +509,7 @@ Every transition is idempotent (`UPDATE … WHERE status = <expected>`), so runn
 
 | Process | Default port | Status |
 |---|---|---|
-| Backend (+ dashboard static files, P1) | 3000 | Implemented (health only) |
+| Backend (+ dashboard static files, P1) | 3000 | Implemented (API and dashboard) |
 | Seller Agent A | 4001 | Implemented (Step 10) |
 | Seller Agent B | 4002 | Implemented (Step 10) |
 | Buyer Agent | none (client only) | Implemented (Step 10) |

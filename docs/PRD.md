@@ -29,7 +29,7 @@
 | Agent processes: Buyer Agent, Seller Agents A and B (shared `agents/seller-core`), seller payment gate, agent-to-agent flow test (`agents/e2e`) | **Implemented** (Step 10), mock payment. The LLM steps use their deterministic fallbacks until D15 is decided |
 | `MockPaymentProvider` (simulated settlement recorded by the backend) | **Implemented** (backend side). No value moves |
 | `RealX402PaymentProvider` (x402 + Hedera Testnet) | Planned, P1. **Not validated; not integrated.** Depends on the spike in §12 |
-| Read-only dashboard | Planned, P1 |
+| Read-only dashboard (FR-35): agents with reputation breakdown, services, tasks with bids, orders with status timeline and rationale, transactions, settled volume, activity stream; served by the backend | **Implemented** (P1, read-only, mock payment). Admin-only data needs the admin token. The Agents grid shows only the newest 50 agents (paging pending) |
 | ENS identity verification (Sepolia) | Planned, P2. **Not validated; not integrated** |
 | Escrow, dispute resolution, refunds | Future |
 
@@ -169,6 +169,10 @@ The LLM receives the bids and their scores and returns `{ selectedBidId, rationa
 
 ### 8.8 Dashboard
 - FR-35 (P1): A read-only dashboard lists agents (status, online/offline, reputation, identity verified), services, tasks with bids, orders with timestamps for each status, and transactions. It does not depend on payment validation and can be built in parallel.
+  - **Implemented** (ARCHITECTURE.md §3.4). Public, no token: agents (status, online, identity verified; sellers show the reputation breakdown: score /100, capability test, completion and on-time rates, average rating, order counts), services, and tasks with bid counts.
+  - **Admin token required** (API_SPEC.md §11): each task's bids (labelled sealed while bidding is open), orders with a timestamp for each status and the `selectionRationale`, transactions, settled volume (sum of `confirmed` transactions), and order and payment events in the activity stream.
+  - Settlements are mock and labelled **NO REAL VALUE**. They are not on-chain payments.
+  - **Pending:** browsing agents older than the newest 50 in the Agents grid.
 - FR-36 (P2): An operator holding the admin token can suspend or reactivate agents.
 
 ### 8.9 Demo operations
